@@ -32,7 +32,7 @@ FORECAST_HOURS = 54  # 12z D-2 → кінець доби D за AEST = +50 го�
 def client() -> httpx.Client:
     return httpx.Client(
         headers={"User-Agent": USER_AGENT},
-        timeout=120,
+        timeout=httpx.Timeout(30, read=300),  # архівні запуски кількох моделей бувають повільні
         transport=httpx.HTTPTransport(retries=3),
     )
 

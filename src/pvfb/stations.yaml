@@ -10,13 +10,15 @@ royalla:
   ac_capacity_mw: 20.0
   dc_capacity_mwp: 24.0  # Mecasolar/Potentia; оцінка з OSM 22.8
   mounting: fixed
-  tilt_deg: null         # невідомий: OSM ~39°, сезонність SCADA ~25–30° → підбір на етапі 4.2 (20–45°)
-  azimuth_pvlib_deg: 0   # 0 = північ у pvlib; ряди схід–захід за OSM
+  tilt_deg: 35.0         # підібрано (4.2, `pvfb fit-geometry`): ясні години режиму A; мінімум RMSE 32,5–37,5°
+  azimuth_pvlib_deg: 0   # 0 = північ у pvlib; підбір дає 0° (ряди схід–захід за OSM)
+  dc_loss: 0.28          # ефективні втрати DC (підбір 4.2): забруднення, дроти, деградація + зсув супутника
   gcr: 0.54              # 3.93 м похилої довжини / 7.3 м кроку
+  shade_factor: 4.0      # тінь ряду на нижньому модулі (2 в портреті) гасить пряму складову; підбір 4.2
   modules: {count: 82000, wp: 293, cells: 72, layout: 2-portrait}
   inverters: {count: 20, unit_mw: 1.0, model: Ingeteam PowerMax}
   regimes:               # дати включно, за часом ринку (AEST)
-    - {name: A, start: 2024-01-01, end: 2025-08-12, effective_ac_mw: null}  # повна потужність
+    - {name: A, start: 2024-01-01, end: 2025-08-12, availability: 1.0}   # повна потужність
     - {name: transition, start: 2025-08-13, end: 2025-09-03, exclude: true}
-    - {name: B, start: 2025-09-04, end: null, effective_ac_mw: null}        # ~60%, оцінка на етапі 3
+    - {name: B, start: 2025-09-04, end: null, availability: 0.62}        # підбір на B1 (ясні години)
   weather_obs: [bom_070339, bom_070351]   # BoM: Tuggeranong (~9 км), Canberra Airport (~21 км); FTP IDN60920

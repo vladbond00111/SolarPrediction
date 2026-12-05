@@ -26,10 +26,17 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("scada-coverage", help="дні з неповними даними")
     sat = sub.add_parser("sat-backfill", help="історія Open-Meteo Satellite")
     sat.add_argument("--start", type=date.fromisoformat, default=date(2024, 1, 1))
+    ra = sub.add_parser("reanalysis", help="температура й вітер ERA5 (Open-Meteo Historical)")
+    ra.add_argument("--start", type=date.fromisoformat, default=date(2024, 1, 1))
     fc = sub.add_parser("nwp-d1", help="запуски NWP 12z D-2 для діб D (за замовч. завтра)")
     fc.add_argument("--start", type=date.fromisoformat, default=None)
     fc.add_argument("--end", type=date.fromisoformat, default=None)
     fc.add_argument("--pause", type=float, default=1.0, help="пауза між запитами, с")
+    sub.add_parser("fit-geometry", help="підбір нахилу/азимуту/затінення/втрат (режим A)")
+    sub.add_parser("regimes", help="щоденний індекс доступності й знайдені стрибки")
+    bt = sub.add_parser("backtest", help="метрики D-1 за період (за замовч. тест B2)")
+    bt.add_argument("--start", type=date.fromisoformat, default=date(2026, 4, 3))
+    bt.add_argument("--end", type=date.fromisoformat, default=None)
     cm = sub.add_parser("cams", help="CAMS 15 хв (потрібен токен ADS)")
     cm.add_argument("--start", type=date.fromisoformat, default=None)
     cm.add_argument("--end", type=date.fromisoformat, default=None)
@@ -49,8 +56,12 @@ def main(argv: list[str] | None = None) -> None:
         scada.backfill(args.station, args.start, args.end)
     elif args.cmd == "sat-backfill":
         weather.backfill_satellite(args.station, args.start)
+    elif args.cmd == "reanalysis":
+        weather.backfill_reanalysis(args.station, args.start)
     elif args.cmd == "nwp-d1":
         forecasts.collect_d1(args.station, args.start, args.end, args.pause)
+    elif args.cmd in ("fit-geometry", "regimes", "backtest"):
+        analysis(args)
     elif args.cmd == "cams":
         weather.collect_cams(args.station, args.start, args.end)
     elif args.cmd == "scada-coverage":
@@ -71,3 +82,41 @@ def _run_all(jobs, station: str) -> None:
             failed.append(name)
     if failed:
         raise SystemExit(f"failed steps: {', '.join(failed)}")
+
+
+def analysis(args) -> None:
+    """Аналітичні команди: друкують таблиці, нічого не записують."""
+    import pandas as pd
+
+    from pvfb import config
+    from pvfb.eval import backtest, panel
+    from pvfb.model import geometry_fit, pvmodel, regimes
+
+    pd.set_option("display.width", 200)
+    st = config.get_station(args.station)
+    p = pvmodel.PlantParams.from_station(st)
+    h = panel.build(args.station, p)
+    if args.cmd == "fit-geometry":
+        res = geometry_fit.fit(geometry_fit.clear_hours(h, "A"), p)
+        print(res.head(10).round(3).to_string())
+        b = res.iloc[0]
+        best = pvmodel.PlantParams.from_station(
+            st,
+            tilt_deg=b.tilt,
+            azimuth_deg=b.azimuth,
+            shade_factor=b.shade_factor,
+            dc_loss=b.dc_loss,
+        )
+        cb = geometry_fit.clear_hours(h, "B")
+        b1 = cb[cb["time"] < pd.Timestamp("2026-04-01", tz="UTC")]  # калібрування B1
+        print(f"availability B (B1): {geometry_fit.fit_availability(b1, best):.2f}")
+    elif args.cmd == "regimes":
+        idx = regimes.daily_index(h, p)
+        for s in regimes.detect_steps(idx, window=21, min_change=0.2):
+            print(f"{s.day}: {s.before:.2f} → {s.after:.2f} ({s.change:+.0%})")
+        months = pd.to_datetime(pd.Series(idx.index)).dt.strftime("%Y-%m").to_numpy()
+        print(idx.groupby(months).median().round(2).to_string())
+    elif args.cmd == "backtest":
+        end = args.end or backtest.test_period()[1]
+        for name, table in backtest.report(h, args.start, end, args.station).items():
+            print(f"\n== {name} ({args.start} → {end})\n{table.round(2).to_string()}")

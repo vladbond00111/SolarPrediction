@@ -6,6 +6,7 @@ import logging
 import time
 from datetime import date, datetime, timedelta
 
+import httpx
 import pandas as pd
 
 from pvfb import config, storage
@@ -45,19 +46,30 @@ def collect_d1(
     start, end = start or tomorrow, end or tomorrow
     have = _stored_runs(st.id)
     added = 0
+    failed: list[date] = []
     with openmeteo.client() as http:
         for day in aemo.days(start, end):
             run = config.d1_run_utc(day)
             todo = [m for m in models_for(run) if (m, run) not in have]
             if not todo:
                 continue
-            df = _fetch_with_fallback(http, st, run, todo, pause_s)
+            try:
+                df = _fetch_with_fallback(http, st, run, todo, pause_s)
+            except httpx.HTTPError as e:  # таймаут чи 5xx: пропустити добу, наступний запуск добере
+                log.warning("D=%s run=%s failed: %r", day, run, e)
+                failed.append(day)
+                time.sleep(pause_s * 10)
+                continue
             if df.empty:
                 continue
             n = storage.upsert(df, openmeteo.SOURCE, st.id, keys=("model", "run", "time"))
             added += n
             log.info("D=%s run=%s models=%d added=%d", day, run, df["model"].nunique(), n)
             time.sleep(pause_s)
+    if failed:
+        log.warning("failed days (%d): %s", len(failed), ", ".join(map(str, failed)))
+        if len(failed) == len(list(aemo.days(start, end))):
+            raise RuntimeError("all requests failed")
     return added
 
 

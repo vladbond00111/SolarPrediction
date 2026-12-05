@@ -38,7 +38,7 @@ class Regime:
     start: date
     end: date | None  # включно; None = триває
     exclude: bool = False  # виключити з калібрування й тесту
-    effective_ac_mw: float | None = None
+    availability: float | None = None  # частка робочого обладнання (1.0 = повна потужність)
 
     def contains(self, day: date) -> bool:
         return self.start <= day and (self.end is None or day <= self.end)
@@ -57,7 +57,9 @@ class Station:
     dc_capacity_mwp: float
     tilt_deg: float | None
     azimuth_pvlib_deg: float
+    dc_loss: float
     gcr: float
+    shade_factor: float
     regimes: tuple[Regime, ...]
     weather_obs: tuple[str, ...] = ()
 
@@ -77,7 +79,7 @@ def load_stations(path: Path = STATIONS_FILE) -> dict[str, Station]:
                 start=r["start"],
                 end=r.get("end"),
                 exclude=bool(r.get("exclude", False)),
-                effective_ac_mw=r.get("effective_ac_mw"),
+                availability=r.get("availability"),
             )
             for r in s.get("regimes", [])
         )
@@ -93,7 +95,9 @@ def load_stations(path: Path = STATIONS_FILE) -> dict[str, Station]:
             dc_capacity_mwp=float(s["dc_capacity_mwp"]),
             tilt_deg=s.get("tilt_deg"),
             azimuth_pvlib_deg=float(s["azimuth_pvlib_deg"]),
+            dc_loss=float(s.get("dc_loss", 0.10)),
             gcr=float(s["gcr"]),
+            shade_factor=float(s.get("shade_factor", 1.0)),
             regimes=regimes,
             weather_obs=tuple(s.get("weather_obs", [])),
         )

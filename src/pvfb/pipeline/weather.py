@@ -6,7 +6,7 @@ import logging
 from datetime import date, datetime, timedelta
 
 from pvfb import config, storage
-from pvfb.sources import bom, cams, satellite
+from pvfb.sources import bom, cams, reanalysis, satellite
 
 log = logging.getLogger(__name__)
 
@@ -41,4 +41,13 @@ def collect_cams(
     df = cams.fetch(st.lat, st.lon, start, end)
     added = storage.upsert(df, cams.SOURCE, st.id)
     log.info("cams %s: %s → %s rows=%d added=%d", st.id, start, end, len(df), added)
+    return added
+
+
+def backfill_reanalysis(station_id: str = "royalla", start: date = date(2024, 1, 1)) -> int:
+    st = config.get_station(station_id)
+    end = datetime.now(config.MARKET_TZ).date() - timedelta(days=2)
+    df = reanalysis.fetch(st.lat, st.lon, start, end)
+    added = storage.upsert(df, reanalysis.SOURCE, st.id)
+    log.info("reanalysis %s: %s → %s rows=%d added=%d", st.id, start, end, len(df), added)
     return added
