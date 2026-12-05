@@ -1,0 +1,37 @@
+# Живий збір: щогодини нові 5-хв інтервали SCADA з NEMWeb Current (тримає ~2 доби,
+# тож пропущені запуски Actions добираються наступним) і зріз BoM. Далі — супутник.
+name: hourly
+
+on:
+  schedule:
+    - cron: "7 * * * *"   # :07 — Current оновлюється кожні 5 хв, зсув від початку години
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: data-commit       # спільна з daily.yml: не пушимо дані паралельно
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --no-dev
+      - run: uv run pvfb hourly
+      - name: Commit data
+        if: ${{ !cancelled() }}   # зберегти те, що встигли зібрати, навіть якщо крок впав
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data
+          git diff --cached --quiet && exit 0
+          git commit -m "data: hourly $(date -u +%Y-%m-%dT%H:%MZ)"
+          git pull --rebase
+          git push

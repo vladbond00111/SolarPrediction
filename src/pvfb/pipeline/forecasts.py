@@ -1,0 +1,78 @@
+"""Архів прогнозів NWP для D-1: для доби D — запуск 12z UTC за D-2 (config.d1_run_utc)."""
+
+from __future__ import annotations
+
+import logging
+import time
+from datetime import date, datetime, timedelta
+
+import pandas as pd
+
+from pvfb import config, storage
+from pvfb.sources import aemo, openmeteo
+
+log = logging.getLogger(__name__)
+
+
+def models_for(run: datetime, include_optional: bool = True) -> list[str]:
+    return [
+        m.id
+        for m in config.MODELS.values()
+        if m.single_runs_since <= run.date() and (include_optional or not m.optional)
+    ]
+
+
+def _stored_runs(station_id: str) -> set[tuple[str, datetime]]:
+    df = storage.read(openmeteo.SOURCE, station_id)
+    if df.empty:
+        return set()
+    pairs = df[["model", "run"]].drop_duplicates()
+    return {(m, r.to_pydatetime()) for m, r in pairs.itertuples(index=False)}
+
+
+def collect_d1(
+    station_id: str = "royalla",
+    start: date | None = None,
+    end: date | None = None,
+    pause_s: float = 1.0,
+) -> int:
+    """Запуски для діб D ∈ [start, end]. За замовчуванням — завтрашня доба (живий D-1).
+
+    Повторний запуск продовжує з місця зупинки: вже збережені (model, run) пропускаються.
+    """
+    st = config.get_station(station_id)
+    tomorrow = datetime.now(config.MARKET_TZ).date() + timedelta(days=1)
+    start, end = start or tomorrow, end or tomorrow
+    have = _stored_runs(st.id)
+    added = 0
+    with openmeteo.client() as http:
+        for day in aemo.days(start, end):
+            run = config.d1_run_utc(day)
+            todo = [m for m in models_for(run) if (m, run) not in have]
+            if not todo:
+                continue
+            df = _fetch_with_fallback(http, st, run, todo, pause_s)
+            if df.empty:
+                continue
+            n = storage.upsert(df, openmeteo.SOURCE, st.id, keys=("model", "run", "time"))
+            added += n
+            log.info("D=%s run=%s models=%d added=%d", day, run, df["model"].nunique(), n)
+            time.sleep(pause_s)
+    return added
+
+
+def _fetch_with_fallback(http, st: config.Station, run: datetime, models, pause_s: float):
+    """Один запит на всі моделі; якщо 400 (якоїсь моделі немає для цього запуску) — по одній."""
+    try:
+        return openmeteo.fetch_run(http, st.lat, st.lon, run, models)
+    except ValueError:
+        log.warning("run %s: multi-model request failed, retrying per model", run)
+    parts = []
+    for m in models:
+        time.sleep(pause_s)
+        try:
+            parts.append(openmeteo.fetch_run(http, st.lat, st.lon, run, [m]))
+        except ValueError as e:
+            log.warning("skip: %s", e)
+    parts = [p for p in parts if not p.empty]
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()

@@ -1,0 +1,40 @@
+[project]
+name = "pvfb"
+version = "0.1.0"
+description = "PV day-ahead (D-1) forecast benchmark for Royalla Solar Farm (AEMO ROYALLA1)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "cdsapi>=0.7.7",
+    "duckdb>=1.1",
+    "httpx>=0.27",
+    "pandas>=2.2",
+    "pvlib>=0.11",
+    "pyarrow>=17",
+    "pyyaml>=6",
+]
+
+[project.scripts]
+pvfb = "pvfb.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.2,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]  # зразки сирих файлів (CSV/HTML) лишаємо дослівно

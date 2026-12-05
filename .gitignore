@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+.venv/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Secrets: never commit (JAXA, CAMS/ADS tokens)
+.env
+.env.*
+.cdsapirc
+
+# Data: raw downloads are cache, Parquet in data/ is committed (private repo)
+data/cache/
+*.tmp
+
+# Dashboard
+dashboard/node_modules/
+dashboard/.nuxt/
+dashboard/.output/
+dashboard/dist/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
