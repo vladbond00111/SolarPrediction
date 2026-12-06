@@ -75,3 +75,40 @@ def test_telemetry_vs_real_stop_and_events():
     assert len(ev) == 1
     e = ev.iloc[0]
     assert (e["start_local"], e["minutes"], e["metered"]) == ("12:10", 60, "zero")
+
+
+def test_day_types_and_additive_decomposition():
+    from datetime import date
+
+    from pvfb.eval import decompose
+
+    t = pd.date_range("2026-06-01 00:00", periods=6, freq="1h", tz="UTC")
+    days = [date(2026, 6, 1)] * 2 + [date(2026, 6, 2)] * 2 + [date(2026, 6, 3)] * 2
+    panel = pd.DataFrame(
+        {
+            "time": t,
+            "market_day": days,
+            "daylight": True,
+            "ghi_cs": 800.0,
+            "ghi_sat": [760.0, 740.0, 240.0, 200.0, 700.0, np.nan],  # ясно, хмарно, мало супутника
+        }
+    )
+    dt = decompose.day_types(panel)
+    assert dt["day_type"].tolist() == ["clear", "cloudy", None]
+
+    ev = pd.DataFrame(
+        {
+            "model": ["a", "satellite"] * 2,
+            "time": np.repeat(t[:2], 2),
+            "day": [days[0]] * 4,
+            "fc": [8.0, 9.0, 6.0, 7.5],
+            "mw": np.repeat([10.0, 7.0], 2),
+            "cap": 12.4,
+            "daylight": True,
+            "qc_ok": True,
+        }
+    )
+    comp = decompose.components(ev, panel, ["a"])
+    assert np.allclose(comp["total"], comp["weather"] + comp["station"])
+    assert comp["weather"].tolist() == [-1.0, -1.5] and comp["station"].tolist() == [-1.0, 0.5]
+    assert (comp["day_type"] == "clear").all()

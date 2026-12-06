@@ -62,10 +62,10 @@ const monthRange = computed(() => {
   const v = rows.flatMap((r) => r.nmae).filter((x): x is number => x !== null)
   return { min: Math.min(...v), max: Math.max(...v) }
 })
-function cellStyle(v: number | null) {
+function cellStyle(v: number | null, range = monthRange.value) {
   if (v === null) return {}
   const ramp = SEQ[theme.value]
-  const { min, max } = monthRange.value
+  const { min, max } = range
   const k = Math.min(ramp.length - 1, Math.max(0, Math.round(((v - min) / (max - min || 1)) * (ramp.length - 1))))
   const darkText = theme.value === 'light' ? k <= 2 : k >= 3
   return { background: ramp[k], color: darkText ? '#191919' : '#ffffff' }
@@ -121,6 +121,45 @@ const updMonthlyOption = computed(() => {
   }
 })
 const ensGain = computed(() => upd.value?.rows.find((r) => r.model === 'ensemble') ?? null)
+
+// 7.1–7.2: погода проти моделі станції, тип дня
+const dec = computed(() => metrics.value?.decomposition ?? null)
+const decOption = computed(() => {
+  const t = tokens.value
+  const D = dec.value
+  if (!D) return null
+  const cats = D.groups.map((g) => `${g.label}\n${g.n_days} діб`)
+  const bar = (name: string, key: 'total' | 'weather' | 'station', color: string) => ({
+    type: 'bar', name, data: D.groups.map((g) => g[key]), barMaxWidth: 22, barGap: '15%',
+    itemStyle: { color, borderRadius: [4, 4, 0, 0] },
+    label: { show: true, position: 'top', color: t.text2, fontSize: 11, formatter: (p: any) => fmt(p.value, 1) },
+  })
+  return {
+    ...base(t),
+    legend: { ...base(t).legend, icon: 'roundRect', itemHeight: 10, itemWidth: 10 },
+    grid: { ...base(t).grid, top: 72 },
+    tooltip: { ...base(t).tooltip, ...axisTooltip(t, (v) => String(v).replace('\n', ', '), '%', 2) },
+    xAxis: categoryAxis(t, cats, { axisLabel: { color: t.text2, lineHeight: 16 } }),
+    yAxis: valueAxis(t, 'nMAE, %', { min: 0 }),
+    series: [
+      bar('Загальна', 'total', t.s1),
+      bar('Погода: NWP − супутник', 'weather', t.s2),
+      bar('Модель: супутник − факт', 'station', t.s3),
+    ],
+  }
+})
+const allDays = computed(() => dec.value?.groups.find((g) => g.key === 'all') ?? null)
+const typeRange = computed(() => {
+  const v = (dec.value?.type_matrix.rows ?? []).filter((r) => r.kind !== 'baseline').flatMap((r) => r.nmae).filter((x): x is number => x !== null)
+  return { min: Math.min(...v), max: Math.max(...v) }
+})
+const stopsAdj = computed(() => metrics.value?.stops ?? null)
+const STOP_ROWS = [
+  { key: 'daily_nmae', label: 'Добова енергія: nMAE, %', signed: false },
+  { key: 'daily_nmbe', label: 'Добова енергія: зміщення, %', signed: true },
+  { key: 'hourly_nmae', label: 'Погодинно: nMAE, %', signed: false },
+  { key: 'hourly_nmbe', label: 'Погодинно: зміщення, %', signed: true },
+] as const
 
 const historyOption = computed(() => {
   const t = tokens.value
@@ -322,6 +361,40 @@ const outageStats = computed(() => {
       </ChartCard>
     </div>
 
+    <div v-if="dec && allDays" class="grid two">
+      <ChartCard title="Звідки береться похибка ансамблю"
+        :sub="`Прогноз − факт = (прогноз − модель на супутнику) + (модель на супутнику − факт). Тест ${dec.period.start} — ${dec.period.end}, ${allDays.n_hours} годин із супутником. Погода дає ${fmt(allDays.weather_share, 0)} % квадратичної похибки; зміщення частин протилежні: NWP ${signed(allDays.nmbe_weather, 1)} %, модель ${signed(allDays.nmbe_station, 1)} %. Тип дня — за індексом ясності супутника: ясно ≥ ${dec.thresholds.clear}, хмарно < ${dec.thresholds.mixed}.`">
+        <EChart v-if="decOption" :option="decOption" :height="340" label="Розклад похибки ансамблю на погоду й модель станції за типом дня" />
+        <template #table>
+          <table>
+            <thead><tr><th>Прогноз</th><th class="num">Загальна, %</th><th class="num">Погода, %</th><th class="num">Модель станції, %</th>
+              <th class="num">Частка погоди в MSE, %</th><th class="num">Зміщення погоди, %</th></tr></thead>
+            <tbody>
+              <tr v-for="g in dec.groups" :key="g.key"><td><b>Ансамбль · {{ g.label }}</b></td><td class="num">{{ fmt(g.total, 2) }}</td><td class="num">{{ fmt(g.weather, 2) }}</td>
+                <td class="num">{{ fmt(g.station, 2) }}</td><td class="num">{{ fmt(g.weather_share, 0) }}</td><td class="num">{{ signed(g.nmbe_weather, 1) }}</td></tr>
+              <tr v-for="r in dec.models" :key="r.model"><td>{{ r.label }} · усі дні</td><td class="num">{{ fmt(r.total, 2) }}</td><td class="num">{{ fmt(r.weather, 2) }}</td>
+                <td class="num">{{ fmt(r.station, 2) }}</td><td class="num">{{ fmt(r.weather_share, 0) }}</td><td class="num">{{ signed(r.nmbe_weather, 1) }}</td></tr>
+            </tbody>
+          </table>
+        </template>
+      </ChartCard>
+      <section class="card">
+        <h2>Точність за типом дня</h2>
+        <p class="sub muted small">nMAE, % доступної потужності, на спільних годинах із супутником. Насиченіший колір — гірше; шкала — за моделями NWP. Мінливі дні найважчі для всіх, і саме там моделі розходяться найбільше.</p>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>Прогноз</th><th v-for="ty in dec.type_matrix.types" :key="ty.key" class="num">{{ ty.label }} <span class="muted">· {{ ty.n_days }} діб</span></th></tr></thead>
+            <tbody>
+              <tr v-for="r in dec.type_matrix.rows" :key="r.model">
+                <td>{{ r.label }}</td>
+                <td v-for="(v, j) in r.nmae" :key="j" class="num" :style="cellStyle(v, typeRange)">{{ fmt(v, 1) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
     <ChartCard title="Довга історія: ECMWF HRES проти базових прогнозів"
       sub="nMAE за режимом потужності й роком (з березня 2024; інші моделі в архіві є лише з квітня 2026).">
       <EChart v-if="historyOption" :option="historyOption" :height="300" label="nMAE ECMWF HRES, кліматології та persistence за періодами" />
@@ -376,5 +449,30 @@ const outageStats = computed(() => {
         </template>
       </ChartCard>
     </div>
+
+    <section v-if="stopsAdj" class="card">
+      <h2>Чи враховувати зупинки в прогнозі?</h2>
+      <p class="sub muted small">
+        Зупинки забирають {{ fmt(stopsAdj.loss_test, 1) }} % енергії на тесті ({{ fmt(stopsAdj.loss_fixed, 1) }} % на калібруванні — там були довгі зупинки після аварії).
+        Та прогноз ансамблю без поправки завищує добову енергію лише на {{ signed(stopsAdj.rows.raw.daily_nmbe, 1) }} %: NWP і так занижує опромінення
+        (див. «Звідки береться похибка»), і це вже компенсує втрати. Тому множник (1 − частка втрат) лише шкодить — і погодинно, і для добової енергії.
+        Виправляти зміщення варто разом (статистична корекція поверх NWP), а не по одному. Тест: {{ stopsAdj.n_days }} повних діб, усі світлі години, включно з аваріями.
+      </p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Метрика</th><th class="num">Без поправки</th><th class="num">Поправка з калібрування ({{ fmt(stopsAdj.loss_fixed, 1) }} %)</th>
+            <th class="num">Ковзна поправка ({{ stopsAdj.roll_days }} діб до D-2)</th></tr></thead>
+          <tbody>
+            <tr v-for="m in STOP_ROWS" :key="m.key">
+              <td>{{ m.label }}</td>
+              <td v-for="k in (['raw', 'fixed', 'rolling'] as const)" :key="k" class="num">
+                <b v-if="k === 'raw'">{{ m.signed ? signed(stopsAdj.rows[k][m.key], 1) : fmt(stopsAdj.rows[k][m.key], 1) }}</b>
+                <template v-else>{{ m.signed ? signed(stopsAdj.rows[k][m.key], 1) : fmt(stopsAdj.rows[k][m.key], 1) }}</template>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
   </div>
 </template>

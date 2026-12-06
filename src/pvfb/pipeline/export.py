@@ -8,7 +8,7 @@
 - live.json      — SCADA 5 хв за 3 доби + прогнози на вчора/сьогодні/завтра (щогодини)
                    і ранкові оновлення на вчора/сьогодні;
 - metrics.json   — рейтинг моделей, добова енергія, «модель × місяць», «година × місяць»,
-                   D-1 проти ранкового оновлення;
+                   D-1 проти ранкового оновлення, розклад похибки й точність за типом дня;
 - regimes.json   — щоденний індекс доступності, аварійні години, знайдені стрибки;
 - outages.json   — події зупинок (5 хв, з підтвердженням обліком AEMO) і підсумок за режимами;
 - days/YYYY-MM.json — для кожної доби: факт, QC, прогнози всіх моделей і оновлення, похибки.
@@ -28,7 +28,7 @@ import numpy as np
 import pandas as pd
 
 from pvfb import config, storage
-from pvfb.eval import backtest, outages, panel, qc
+from pvfb.eval import backtest, decompose, outages, panel, qc
 from pvfb.model import pvmodel, regimes
 from pvfb.sources import aemo, bom, meter, openmeteo, satellite
 
@@ -294,7 +294,94 @@ def update_json(cmp: dict[str, pd.DataFrame]) -> dict:
     }
 
 
-def metrics(ev: pd.DataFrame, end: date, cmp: dict[str, pd.DataFrame] | None = None) -> dict:
+def decomposition_json(ev: pd.DataFrame, h: pd.DataFrame, end: date) -> dict | None:
+    """Етапи 7.1–7.2: погода проти моделі станції й точність за типом дня (тест, є супутник)."""
+    d = ev[(ev["day"] >= TEST_START) & (ev["day"] <= end)]
+    models = [*backtest.MAIN_MODELS, "ensemble"]
+    comp = decompose.components(d, h, models)
+    if comp.empty:
+        return None
+
+    def row(r) -> dict:
+        return {
+            "n_hours": int(r.n_hours),
+            "n_days": int(r.n_days),
+            "total": _num(r.nmae_total, 2),
+            "weather": _num(r.nmae_weather, 2),
+            "station": _num(r.nmae_station, 2),
+            "nmbe_weather": _num(r.nmbe_weather, 2),
+            "nmbe_station": _num(r.nmbe_station, 2),
+            "weather_share": _num(r.weather_share, 1),
+        }
+
+    ens = comp[comp["model"] == "ensemble"]
+    groups = [
+        {
+            "key": "all",
+            "label": "Усі дні",
+            **row(decompose.summarize(ens.assign(g=0), ["g"]).iloc[0]),
+        }
+    ]
+    by_type = decompose.summarize(ens.dropna(subset=["day_type"]), ["day_type"])
+    for key, label, _ in decompose.DAY_TYPES:
+        if key in by_type.index:
+            groups.append({"key": key, "label": label, **row(by_type.loc[key])})
+    per_model = decompose.summarize(comp, ["model"]).sort_values("nmae_total")
+
+    # точність усіх прогнозів за типом дня: спільні години з відомим типом дня
+    types = decompose.day_types(h)["day_type"]
+    t = d[d["daylight"] & d["qc_ok"]].assign(day_type=lambda x: x["day"].map(types))
+    t = t.dropna(subset=["day_type"])
+    ranked = [*models, "persistence", "climatology"]
+    t = backtest.common_hours(t, [*ranked, "satellite"])
+    t = t[t["model"].isin(ranked)]
+    mat = backtest.score(t, by=["model", "day_type"])["nmae_pct"].unstack("day_type")
+    keys = [k for k, _, _ in decompose.DAY_TYPES if k in mat.columns]
+    mat = mat.reindex(index=[m for m in ranked if m in mat.index], columns=keys)
+    n_days = t.groupby("day_type")["day"].nunique()
+    return {
+        "period": {"start": comp["day"].min().isoformat(), "end": comp["day"].max().isoformat()},
+        "thresholds": {k: lo for k, _, lo in decompose.DAY_TYPES},
+        "groups": groups,
+        "models": [
+            {"model": m, "label": _label(m), "kind": _kind(m), **row(r)}
+            for m, r in per_model.iterrows()
+        ],
+        "type_matrix": {
+            "types": [
+                {"key": k, "label": decompose.LABELS[k], "n_days": int(n_days.get(k, 0))}
+                for k in keys
+            ],
+            "rows": [
+                {"model": m, "label": _label(m), "kind": _kind(m), "nmae": _nums(mat.loc[m], 2)}
+                for m in mat.index
+            ],
+        },
+    }
+
+
+def stops_json(ev: pd.DataFrame, h: pd.DataFrame, end: date) -> dict:
+    """Етап 7.4: поправка на зупинки в прогнозі ансамблю (калібрування — режим B до тесту)."""
+    st_b = next(r for r in config.get_station("royalla").regimes if r.name == "B")
+    flags = h[["time", "excluded", "incomplete", "stuck"]]
+    r = backtest.stop_adjustment(
+        ev.merge(flags, on="time"), (st_b.start, TEST_START - timedelta(days=1)), (TEST_START, end)
+    )
+    return {
+        "loss_fixed": _num(100 * r["loss_fixed"], 1),
+        "loss_test": _num(100 * r["loss_test"], 1),
+        "roll_days": backtest.STOP_ROLL_DAYS,
+        "n_days": r["n_days"],
+        "rows": {k: {m: _num(v, 2) for m, v in col.items()} for k, col in r["table"].items()},
+    }
+
+
+def metrics(
+    ev: pd.DataFrame,
+    end: date,
+    cmp: dict[str, pd.DataFrame] | None = None,
+    h: pd.DataFrame | None = None,
+) -> dict:
     d = ev[(ev["day"] >= TEST_START) & (ev["day"] <= end) & ev["daylight"]]
     models = [*backtest.MAIN_MODELS, "ensemble", "persistence", "climatology"]
     c = backtest.common_hours(d, models)
@@ -366,6 +453,8 @@ def metrics(ev: pd.DataFrame, end: date, cmp: dict[str, pd.DataFrame] | None = N
             ],
         },
         "update": update_json(cmp) if cmp is not None else None,
+        "decomposition": decomposition_json(ev, h, end) if h is not None else None,
+        "stops": stops_json(ev, h, end) if h is not None else None,
     }
 
 
@@ -576,7 +665,7 @@ def export_all(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
 
     _write("meta.json", meta(st, p), out_dir)
     _write("live.json", live(st, fc, upd), out_dir)
-    _write("metrics.json", metrics(ev, end, cmp), out_dir)
+    _write("metrics.json", metrics(ev, end, cmp, h), out_dir)
     _write("regimes.json", regimes_json(h, st, p), out_dir)
     _write("outages.json", outages_json(stops, h, flagged), out_dir)
     months = day_files(ev, h, upd, stops)

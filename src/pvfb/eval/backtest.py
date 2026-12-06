@@ -292,3 +292,57 @@ def update_comparison(
     ens = ens.assign(month=pd.to_datetime(ens["day"]).dt.strftime("%Y-%m"))
     monthly = score(ens, by=["horizon", "month"])["nmae_pct"].unstack("month")
     return {"models": wide.sort_values("nmae_pct_update"), "ensemble_monthly": monthly}
+
+
+STOP_ROLL_DAYS = 60
+
+
+def stop_adjustment(
+    ev: pd.DataFrame, calib: tuple[date, date], test: tuple[date, date], model: str = "ensemble"
+) -> dict:
+    """Етап 7.4: чи варто множити прогноз на (1 − L), де L — частка енергії, втраченої на зупинки.
+
+    Варіанти: `raw` — без поправки; `fixed` — L з калібрування (режим B до тесту);
+    `rolling` — L за останні 60 діб, відомих на момент видачі (дані до D-2).
+    L = Σ моделі на супутнику в аварійні години / Σ за всі світлі години.
+    Перевірка на тесті — на всіх повних світлих годинах, включно з аваріями (як у реальності).
+    `ev` має містити прапорці панелі excluded / incomplete / stuck.
+    """
+    base = ev[ev["daylight"] & ~ev["excluded"] & ~ev["incomplete"] & ~ev["stuck"]]
+    base = base[base["cap"].notna()]
+    sat = base[base["model"] == "satellite"].dropna(subset=["fc"])
+    lost = sat["fc"].where(sat["outage"], 0.0)
+    daily = pd.DataFrame({"lost": lost, "all": sat["fc"]}).groupby(pd.to_datetime(sat["day"])).sum()
+    cal = daily[(daily.index >= pd.Timestamp(calib[0])) & (daily.index <= pd.Timestamp(calib[1]))]
+    fixed = float(cal["lost"].sum() / cal["all"].sum())
+    roll = daily.rolling(f"{STOP_ROLL_DAYS}D").sum()
+    rolling = (roll["lost"] / roll["all"]).shift(2, freq="D")  # на D-1 відомо до D-2
+
+    t = base[(base["model"] == model) & base["day"].between(*test)].dropna(subset=["fc", "mw"])
+    full = t.groupby("day")["time"].size()
+    want = base[base["day"].between(*test)].drop_duplicates("time").groupby("day").size()
+    days = full[full == want.reindex(full.index)].index
+    t = t[t["day"].isin(days)]
+    k_roll = 1 - pd.to_datetime(t["day"]).map(rolling).fillna(0).to_numpy()
+    rows = {}
+    for name, k in (("raw", 1.0), ("fixed", 1.0 - fixed), ("rolling", k_roll)):
+        x = t.assign(fc=t["fc"] * k)
+        hourly = score(x).iloc[0]
+        d = x.groupby("day").agg(fc=("fc", "sum"), mw=("mw", "sum"))
+        err = d["fc"] - d["mw"]
+        rows[name] = {
+            "hourly_nmae": hourly["nmae_pct"],
+            "hourly_nmbe": hourly["nmbe_pct"],
+            "daily_nmae": 100 * err.abs().mean() / d["mw"].mean(),
+            "daily_nmbe": 100 * err.mean() / d["mw"].mean(),
+        }
+    test_loss = daily[
+        (daily.index >= pd.Timestamp(test[0])) & (daily.index <= pd.Timestamp(test[1]))
+    ]
+    return {
+        "loss_fixed": fixed,
+        "loss_test": float(test_loss["lost"].sum() / test_loss["all"].sum()),
+        "n_days": len(days),
+        "n_hours": len(t),
+        "table": pd.DataFrame(rows),
+    }

@@ -43,7 +43,25 @@ export interface Metrics {
   heatmap: { model: string; hours: number[]; months: string[]; nmae: (number | null)[][]; nmbe: (number | null)[][] }
   history: { periods: string[]; rows: { model: string; label: string; nmae: (number | null)[] }[] }
   update: UpdateCmp | null
+  decomposition: Decomposition | null
+  stops: StopsAdj | null
 }
+export interface DecompRow {
+  n_hours: number; n_days: number; total: number; weather: number; station: number
+  nmbe_weather: number; nmbe_station: number; weather_share: number
+}
+export interface Decomposition {
+  period: { start: string; end: string }
+  thresholds: Record<string, number>
+  groups: (DecompRow & { key: string; label: string })[]
+  models: (DecompRow & { model: string; label: string; kind: string })[]
+  type_matrix: {
+    types: { key: string; label: string; n_days: number }[]
+    rows: { model: string; label: string; kind: string; nmae: (number | null)[] }[]
+  }
+}
+export interface StopsRow { hourly_nmae: number; hourly_nmbe: number; daily_nmae: number; daily_nmbe: number }
+export interface StopsAdj { loss_fixed: number; loss_test: number; roll_days: number; n_days: number; rows: Record<'raw' | 'fixed' | 'rolling', StopsRow> }
 export interface UpdateRow {
   model: string; label: string; kind: string
   nmae_d1: number; nmae_update: number; nrmse_d1: number; nrmse_update: number
