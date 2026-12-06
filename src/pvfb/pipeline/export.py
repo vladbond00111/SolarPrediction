@@ -5,10 +5,14 @@
 
 Файли:
 - meta.json      — станція, режими, моделі, свіжість даних, атрибуція;
-- live.json      — SCADA 5 хв за 3 доби + прогнози на вчора/сьогодні/завтра (щогодини);
-- metrics.json   — рейтинг моделей, добова енергія, «модель × місяць», «година × місяць»;
+- live.json      — SCADA 5 хв за 3 доби + прогнози на вчора/сьогодні/завтра (щогодини)
+                   і ранкові оновлення на вчора/сьогодні;
+- metrics.json   — рейтинг моделей, добова енергія, «модель × місяць», «година × місяць»,
+                   D-1 проти ранкового оновлення;
 - regimes.json   — щоденний індекс доступності, аварійні години, знайдені стрибки;
-- days/YYYY-MM.json — для кожної доби: факт, QC, прогнози всіх моделей, похибки.
+- days/YYYY-MM.json — для кожної доби: факт, QC, прогнози всіх моделей і оновлення, похибки.
+
+Ранкове оновлення в JSON має значення лише для годин після його видачі (07:00 AEST).
 """
 
 from __future__ import annotations
@@ -159,6 +163,10 @@ def meta(st: config.Station, p: pvmodel.PlantParams) -> dict:
             "issue_local": config.ISSUE_TIME_LOCAL.strftime("%H:%M"),
             "run": f"{config.D1_RUN_HOUR_UTC:02d}z UTC за D-2",
         },
+        "update_rule": {
+            "issue_local": config.UPDATE_ISSUE_LOCAL.strftime("%H:%M"),
+            "run": f"{config.D1_RUN_HOUR_UTC:02d}z UTC за D-1",
+        },
         "freshness": {
             "scada": last(aemo.SOURCE),
             "nwp_run": last(openmeteo.SOURCE, "run"),
@@ -169,8 +177,24 @@ def meta(st: config.Station, p: pvmodel.PlantParams) -> dict:
     }
 
 
-def live(st: config.Station, fc: pd.DataFrame, now: datetime | None = None) -> dict:
-    """Остання SCADA (5 хв) + прогнози на вчора/сьогодні/завтра (година, кінець інтервалу)."""
+def _series(fc: pd.DataFrame) -> dict[str, dict]:
+    out = {}
+    for model, g in fc.groupby("model"):
+        g = g.sort_values("time")
+        out[model] = {"t": _ms(g["time"]), "mw": _nums(g["fc"])}
+    return out
+
+
+def live(
+    st: config.Station,
+    fc: pd.DataFrame,
+    upd: pd.DataFrame | None = None,
+    now: datetime | None = None,
+) -> dict:
+    """Остання SCADA (5 хв) + прогнози на вчора/сьогодні/завтра (година, кінець інтервалу).
+
+    `upd` — ранкові оновлення; беремо ті, що вже видані (після 07:00 AEST своєї доби).
+    """
     now = now or datetime.now(UTC)
     today = now.astimezone(config.MARKET_TZ).date()
     days = [today - timedelta(days=1), today, today + timedelta(days=1)]
@@ -181,10 +205,12 @@ def live(st: config.Station, fc: pd.DataFrame, now: datetime | None = None) -> d
     hourly = aemo.to_hourly(s) if not s.empty else pd.DataFrame(columns=["time", "mw", "n"])
 
     f = fc[fc["day"].isin(days)]
-    forecasts = {}
-    for model, g in f.groupby("model"):
-        g = g.sort_values("time")
-        forecasts[model] = {"t": _ms(g["time"]), "mw": _nums(g["fc"])}
+    forecasts = _series(f)
+    updates = {}
+    if upd is not None and not upd.empty:
+        u = upd[upd["day"].isin(days[:2]) & backtest.after_update_issue(upd)]
+        issued = u["day"].map({d: pd.Timestamp(config.update_issue_utc(d)) for d in days[:2]})
+        updates = _series(u[issued.astype(u["time"].dtype) <= pd.Timestamp(now)])
 
     # енергія: сьогодні до останньої повної години та завтра цілком (МВт·год)
     last_full = hourly.loc[hourly["n"] >= 11, "time"].max() if not hourly.empty else None
@@ -229,15 +255,43 @@ def live(st: config.Station, fc: pd.DataFrame, now: datetime | None = None) -> d
             "n": hourly["n"].astype(int).tolist(),
         },
         "forecasts": forecasts,
+        "forecasts_update": updates,
         "energy": energy,
         "weather": weather,
     }
 
 
-def metrics(ev: pd.DataFrame, end: date) -> dict:
+def update_json(cmp: dict[str, pd.DataFrame]) -> dict:
+    m, mon = cmp["models"], cmp["ensemble_monthly"]
+    return {
+        "issue_local": config.UPDATE_ISSUE_LOCAL.strftime("%H:%M"),
+        "common_hours": int(m["n_hours"].iloc[0]) if len(m) else 0,
+        "rows": [
+            {
+                "model": k,
+                "label": _label(k),
+                "kind": _kind(k),
+                "nmae_d1": _num(r.nmae_pct_d1, 2),
+                "nmae_update": _num(r.nmae_pct_update, 2),
+                "nrmse_d1": _num(r.nrmse_pct_d1, 2),
+                "nrmse_update": _num(r.nrmse_pct_update, 2),
+                "nmbe_d1": _num(r.nmbe_pct_d1, 2),
+                "nmbe_update": _num(r.nmbe_pct_update, 2),
+                "gain": _num(r.gain_pct, 1),
+            }
+            for k, r in m.iterrows()
+        ],
+        "monthly": {
+            "months": list(mon.columns),
+            "d1": _nums(mon.loc["d1"], 2),
+            "update": _nums(mon.loc["update"], 2),
+        },
+    }
+
+
+def metrics(ev: pd.DataFrame, end: date, cmp: dict[str, pd.DataFrame] | None = None) -> dict:
     d = ev[(ev["day"] >= TEST_START) & (ev["day"] <= end) & ev["daylight"]]
-    main = [m.id for m in config.MODELS.values() if not m.optional]
-    models = [*main, "ensemble", "persistence", "climatology"]
+    models = [*backtest.MAIN_MODELS, "ensemble", "persistence", "climatology"]
     c = backtest.common_hours(d, models)
     rep_hourly = backtest.score(c[c["qc_ok"]]).join(
         backtest.score(c)[["nmae_pct"]].rename(columns={"nmae_pct": "nmae_raw_pct"})
@@ -306,6 +360,7 @@ def metrics(ev: pd.DataFrame, end: date) -> dict:
                 {"model": m, "label": _label(m), "nmae": _nums(hres.loc[m], 2)} for m in hres.index
             ],
         },
+        "update": update_json(cmp) if cmp is not None else None,
     }
 
 
@@ -346,12 +401,36 @@ def regimes_json(h: pd.DataFrame, st: config.Station, p: pvmodel.PlantParams) ->
     }
 
 
-def day_files(ev: pd.DataFrame, h: pd.DataFrame) -> dict[str, dict]:
-    """days/YYYY-MM.json: по добі — 24 значення на години 01…24 (кінець години, AEST)."""
+def _by_hour(fc: pd.DataFrame) -> pd.DataFrame:
+    return fc.assign(hour=(fc["time"] + AEST_SHIFT).dt.hour.replace(0, 24))
+
+
+def _nmae(series: dict[str, list], obs: np.ndarray, ok: np.ndarray, cap: float) -> dict:
+    out = {}
+    for m, vals in series.items():
+        v = np.array([np.nan if x is None else x for x in vals], dtype=float)
+        mask = ok & ~np.isnan(v) & ~np.isnan(obs)
+        if mask.any():
+            out[m] = _num(100 * np.mean(np.abs(v[mask] - obs[mask])) / cap, 2)
+    return out
+
+
+def day_files(
+    ev: pd.DataFrame, h: pd.DataFrame, upd: pd.DataFrame | None = None
+) -> dict[str, dict]:
+    """days/YYYY-MM.json: по добі — 24 значення на години 01…24 (кінець години, AEST).
+
+    `upd` — ранкові оновлення (NWP + ансамбль); години до видачі (≤ 07:00) — null.
+    `nmae_after_update` — nMAE D-1 і оновлення на тих самих годинах після 07:00.
+    """
     hrs = h[["time", "market_day", "mw", "qc_ok", "outage", "daylight"]].copy()
     hrs["hour"] = (hrs["time"] + AEST_SHIFT).dt.hour.replace(0, 24)
-    fc = ev[["model", "day", "time", "fc"]].copy()
-    fc["hour"] = (fc["time"] + AEST_SHIFT).dt.hour.replace(0, 24)
+    fc = _by_hour(ev[["model", "day", "time", "fc"]])
+    upd_by_day = {}
+    if upd is not None and not upd.empty:
+        u = _by_hour(upd[backtest.after_update_issue(upd)])
+        upd_by_day = dict(tuple(u.groupby("day")))
+    first_upd_hour = config.UPDATE_ISSUE_LOCAL.hour + 1  # перша година, що починається о 07:00
 
     actual = {d: g.set_index("hour") for d, g in hrs.groupby("market_day")}
     out: dict[str, dict] = {}
@@ -364,17 +443,35 @@ def day_files(ev: pd.DataFrame, h: pd.DataFrame) -> dict[str, dict]:
             m: _nums(gg.set_index("hour")["fc"].reindex(range(1, 25)), 3)
             for m, gg in g.groupby("model")
         }
+        ug = upd_by_day.get(d)
+        updates = (
+            {
+                m: _nums(gg.set_index("hour")["fc"].reindex(range(1, 25)), 3)
+                for m, gg in ug.groupby("model")
+            }
+            if ug is not None
+            else {}
+        )
         ok = (a["qc_ok"].fillna(False) & a["daylight"].fillna(False)).to_numpy(bool)
         cap = ev.loc[ev["day"] == d, "cap"].dropna()
         cap = float(cap.iloc[0]) if len(cap) else None
-        scores = {}
+        scores, after = {}, {}
         if cap and ok.any():
             obs = a["mw"].to_numpy(float)
-            for m, vals in series.items():
-                v = np.array([np.nan if x is None else x for x in vals], dtype=float)
-                mask = ok & ~np.isnan(v) & ~np.isnan(obs)
-                if mask.any():
-                    scores[m] = _num(100 * np.mean(np.abs(v[mask] - obs[mask])) / cap, 2)
+            scores = _nmae(series, obs, ok, cap)
+            # D-1 і оновлення на однакових годинах: після видачі й там, де є обидва
+            late = ok & (np.arange(1, 25) >= first_upd_hour)
+            for m, u in updates.items():
+                if m not in series:
+                    continue
+                both = (
+                    late
+                    & np.array([x is not None for x in u])
+                    & np.array([x is not None for x in series[m]])
+                )
+                pair = _nmae({"d1": series[m], "update": u}, obs, both, cap)
+                if len(pair) == 2:
+                    after[m] = pair
         month = d.strftime("%Y-%m")
         out.setdefault(month, {"days": {}})["days"][d.isoformat()] = {
             "actual": _nums(a["mw"], 3),
@@ -382,7 +479,9 @@ def day_files(ev: pd.DataFrame, h: pd.DataFrame) -> dict[str, dict]:
             "outage": a["outage"].fillna(False).astype(bool).tolist(),
             "capacity_mw": _num(cap, 2),
             "forecasts": series,
+            "forecasts_update": updates,
             "nmae": scores,
+            "nmae_after_update": after,
         }
     return out
 
@@ -390,18 +489,13 @@ def day_files(ev: pd.DataFrame, h: pd.DataFrame) -> dict[str, dict]:
 # --- точки входу ----------------------------------------------------------------------------
 
 
-def _live_forecasts(station_id: str) -> pd.DataFrame:
-    """Прогнози всіх моделей + ансамбль, включно з добами без факту (сьогодні, завтра)."""
-    fc = backtest.nwp_power(station_id)
-    main = [m.id for m in config.MODELS.values() if not m.optional]
-    return pd.concat([fc, backtest.ensemble(fc, main)], ignore_index=True)
-
-
 def export_live(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
     """Легкий експорт для щогодинного job: live.json + meta.json."""
     st = config.get_station(station_id)
     p = pvmodel.PlantParams.from_station(st)
-    _write("live.json", live(st, _live_forecasts(station_id)), out_dir)
+    fc = backtest.nwp_forecasts(station_id, "d1")
+    upd = backtest.nwp_forecasts(station_id, "update")
+    _write("live.json", live(st, fc, upd), out_dir)
     _write("meta.json", meta(st, p), out_dir)
     log.info("export live → %s", out_dir)
 
@@ -410,14 +504,17 @@ def export_all(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
     st = config.get_station(station_id)
     p = pvmodel.PlantParams.from_station(st)
     h = panel.build(station_id, p)
-    ev = backtest.evaluation_frame(h, station_id)
+    fc = backtest.nwp_forecasts(station_id, "d1")
+    upd = backtest.nwp_forecasts(station_id, "update")
+    ev = backtest.evaluation_frame(h, station_id, fc)
     end = datetime.now(config.MARKET_TZ).date() - timedelta(days=1)
+    cmp = backtest.update_comparison(h, TEST_START, end, station_id, fc, upd)
 
     _write("meta.json", meta(st, p), out_dir)
-    _write("live.json", live(st, _live_forecasts(station_id)), out_dir)
-    _write("metrics.json", metrics(ev, end), out_dir)
+    _write("live.json", live(st, fc, upd), out_dir)
+    _write("metrics.json", metrics(ev, end, cmp), out_dir)
     _write("regimes.json", regimes_json(h, st, p), out_dir)
-    months = day_files(ev, h)
+    months = day_files(ev, h, upd)
     for month, obj in months.items():
         _write(f"days/{month}.json", obj, out_dir)
     _write("days/index.json", {"months": sorted(months)}, out_dir)

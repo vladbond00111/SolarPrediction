@@ -71,3 +71,25 @@ def test_score_and_ensemble():
     s = backtest.score(df).loc["ensemble"]
     assert s["nmae_pct"] == pytest.approx(100 * (1 + 1 + 0) / 3 / 10)
     assert s["nmbe_pct"] == 0.0
+
+
+def test_select_runs_and_update_mask():
+    # доба D = 2026-12-08 AEST: години з кінцем 07:00 і 08:00 AEST (21:00 і 22:00 UTC 7-го)
+    t = pd.to_datetime(["2026-12-07 21:00", "2026-12-07 22:00"], utc=True).as_unit("us")
+    runs = pd.to_datetime(
+        ["2026-12-05 12:00", "2026-12-06 12:00", "2026-12-07 12:00"], utc=True
+    ).as_unit("us")
+    nwp = pd.DataFrame(
+        {
+            "model": "m",
+            "run": np.repeat(runs, 2),
+            "time": np.tile(t, 3),
+            "ghi": range(6),
+        }
+    )
+    d1 = backtest.select_runs(nwp, "d1")
+    up = backtest.select_runs(nwp, "update")
+    assert set(d1["run"]) == {runs[1]} and set(up["run"]) == {runs[2]}
+    assert (d1["day"] == pd.Timestamp("2026-12-08").date()).all()
+    # година 06:00–07:00 ще до видачі оновлення, 07:00–08:00 — вже після
+    assert backtest.after_update_issue(up).tolist() == [False, True]

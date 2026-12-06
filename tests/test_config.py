@@ -49,3 +49,18 @@ def test_d1_timeline():
 def test_d1_run_is_available_before_issue(model):
     d = date(2026, 12, 8)
     assert config.run_available_at(model, config.d1_run_utc(d)) < config.issue_time_utc(d)
+
+
+def test_update_timeline():
+    d = date(2026, 12, 8)
+    assert config.update_run_utc(d) == datetime(2026, 12, 7, 12, tzinfo=UTC)  # 12z D-1
+    assert config.update_run_utc(d) == config.d1_run_utc(date(2026, 12, 9))  # той самий запуск
+    assert config.update_issue_utc(d) == datetime(2026, 12, 7, 21, tzinfo=UTC)  # 07:00 AEST D
+    assert config.run_for(d, "d1") == config.d1_run_utc(d)
+    assert config.run_for(d, "update") == config.update_run_utc(d)
+
+
+@pytest.mark.parametrize("model", list(config.MODELS.values()), ids=lambda m: m.id)
+def test_update_run_is_available_before_issue(model):
+    d = date(2026, 12, 8)
+    assert config.run_available_at(model, config.update_run_utc(d)) < config.update_issue_utc(d)

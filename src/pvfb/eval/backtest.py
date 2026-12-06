@@ -1,6 +1,8 @@
 """Бектест D-1: прогнози NWP → потужність станції → порівняння з фактом SCADA.
 
 Для доби D кожна модель дає прогноз із запуску 12z UTC за D-2 (config.d1_run_utc).
+Ранкове оновлення (horizon="update") — запуск 12z UTC за D-1, видача о 07:00 AEST у добу D;
+його порівнюємо з D-1 лише на годинах після видачі (`update_comparison`).
 Режим потужності враховується множником доступності (вихід PVWatts лінійний за нею).
 
 Базові прогнози (усе, що відомо о 11:00 AEST D-1):
@@ -23,6 +25,7 @@ from pvfb.model import pvmodel
 from pvfb.sources import openmeteo
 
 BASELINES = ("persistence", "climatology", "satellite")
+MAIN_MODELS = [m.id for m in config.MODELS.values() if not m.optional]  # члени ансамблю
 
 
 def _availability(st: config.Station, days: pd.Series) -> pd.Series:
@@ -42,14 +45,23 @@ def market_day(times: pd.Series) -> pd.Series:
     return (times - pd.Timedelta("1ns")).dt.tz_convert(config.MARKET_TZ).dt.date
 
 
-def nwp_power(station_id: str = "royalla") -> pd.DataFrame:
-    """Потужність за кожною моделлю для діб D (лише запуск D-1): model, day, time, fc."""
+def select_runs(nwp: pd.DataFrame, horizon: str = "d1") -> pd.DataFrame:
+    """Для кожної години лишити тільки запуск, який правило `horizon` призначає її добі."""
+    nwp = nwp.assign(day=market_day(nwp["time"]))
+    runs = {d: pd.Timestamp(config.run_for(d, horizon)) for d in nwp["day"].unique()}
+    want = nwp["day"].map(runs).astype(nwp["run"].dtype)
+    return nwp[nwp["run"] == want]
+
+
+def nwp_power(station_id: str = "royalla", horizon: str = "d1") -> pd.DataFrame:
+    """Потужність за кожною моделлю для діб D (запуск за правилом `horizon`): model, day, time, fc.
+
+    horizon="d1"     — запуск 12z UTC за D-2 (видача 11:00 AEST D-1);
+    horizon="update" — запуск 12z UTC за D-1 (ранкове оновлення 07:00 AEST у добу D).
+    """
     st = config.get_station(station_id)
     p = pvmodel.PlantParams.from_station(st, availability=1.0)
-    nwp = storage.read(openmeteo.SOURCE, st.id)
-    nwp["day"] = market_day(nwp["time"])
-    d1_run = nwp["day"].map({d: pd.Timestamp(config.d1_run_utc(d)) for d in nwp["day"].unique()})
-    nwp = nwp[nwp["run"] == d1_run.astype(nwp["run"].dtype)]
+    nwp = select_runs(storage.read(openmeteo.SOURCE, st.id), horizon)
     out = []
     for model, g in nwp.groupby("model"):
         g = g.sort_values("time")
@@ -133,12 +145,25 @@ def ensemble(fc: pd.DataFrame, members: list[str]) -> pd.DataFrame:
     return m.mean(axis=1).rename("fc").reset_index().assign(model="ensemble")
 
 
-def evaluation_frame(panel: pd.DataFrame, station_id: str = "royalla") -> pd.DataFrame:
-    """Усі прогнози + факт + прапорці QC в одній таблиці (довгий формат)."""
+def nwp_forecasts(station_id: str = "royalla", horizon: str = "d1") -> pd.DataFrame:
+    """Усі моделі NWP + ансамбль основних для правила `horizon`: model, day, time, fc."""
+    fc = nwp_power(station_id, horizon)
+    return pd.concat([fc, ensemble(fc, MAIN_MODELS)], ignore_index=True)
+
+
+def after_update_issue(fc: pd.DataFrame) -> pd.Series:
+    """Маска годин, що починаються не раніше видачі оновлення (07:00 AEST своєї доби)."""
+    issue = {d: pd.Timestamp(config.update_issue_utc(d)) for d in fc["day"].unique()}
+    return fc["time"] - pd.Timedelta("1h") >= fc["day"].map(issue).astype(fc["time"].dtype)
+
+
+def evaluation_frame(
+    panel: pd.DataFrame, station_id: str = "royalla", fc: pd.DataFrame | None = None
+) -> pd.DataFrame:
+    """Усі прогнози D-1 + факт + прапорці QC в одній таблиці (довгий формат)."""
     st = config.get_station(station_id)
-    fc = nwp_power(station_id)
-    main = [m.id for m in config.MODELS.values() if not m.optional]
-    fc = pd.concat([fc, ensemble(fc, main), baselines(panel, station_id)], ignore_index=True)
+    fc = nwp_forecasts(station_id) if fc is None else fc
+    fc = pd.concat([fc, baselines(panel, station_id)], ignore_index=True)
     cols = ["time", "mw", "qc_ok", "daylight", "outage", "regime"]
     df = fc.merge(panel[cols], on="time", how="inner")
     df["cap"] = st.ac_capacity_mw * _availability(st, df["day"])
@@ -203,8 +228,9 @@ def report(
     """Головні таблиці для періоду [start, end] на спільних годинах усіх основних моделей."""
     df = evaluation_frame(panel, station_id)
     d = df[(df["day"] >= start) & (df["day"] <= end) & df["daylight"]]
-    main = [m.id for m in config.MODELS.values() if not m.optional]
-    models = [m for m in [*main, "ensemble", "persistence", "climatology"] if m in set(d["model"])]
+    models = [
+        m for m in [*MAIN_MODELS, "ensemble", "persistence", "climatology"] if m in set(d["model"])
+    ]
     c = common_hours(d, models)
     hourly = score(c[c["qc_ok"]]).join(
         score(c)[["nmae_pct"]].rename(columns={"nmae_pct": "nmae_raw_pct"})
@@ -221,3 +247,43 @@ def report(
         "daily": score_daily(daily_energy(c)).sort_values("daily_nmae_pct"),
         "monthly": monthly.reindex(hourly.index),
     }
+
+
+def update_comparison(
+    panel: pd.DataFrame,
+    start: date,
+    end: date,
+    station_id: str = "royalla",
+    d1: pd.DataFrame | None = None,
+    update: pd.DataFrame | None = None,
+) -> dict[str, pd.DataFrame]:
+    """D-1 проти ранкового оновлення на однакових годинах.
+
+    Години: починаються не раніше видачі оновлення (07:00 AEST), світлі, без аварій, і для
+    кожної є обидва прогнози всіх основних моделей та ансамблю. Повертає таблицю по моделях
+    (nMAE/nRMSE/nMBE обох горизонтів і виграш оновлення, %) та nMAE ансамблю по місяцях.
+    """
+    st = config.get_station(station_id)
+    d1 = nwp_forecasts(station_id, "d1") if d1 is None else d1
+    update = nwp_forecasts(station_id, "update") if update is None else update
+    models = [*MAIN_MODELS, "ensemble"]
+    fc = pd.concat([d1.assign(horizon="d1"), update.assign(horizon="update")], ignore_index=True)
+    fc = fc[fc["model"].isin(models) & (fc["day"] >= start) & (fc["day"] <= end)]
+    fc = fc[after_update_issue(fc)]
+
+    df = fc.merge(panel[["time", "mw", "qc_ok", "daylight"]], on="time", how="inner")
+    df = df[df["qc_ok"] & df["daylight"]].dropna(subset=["fc", "mw"])
+    df["cap"] = st.ac_capacity_mw * _availability(st, df["day"])
+    key = df["model"] + "|" + df["horizon"]
+    have = key.groupby(df["time"]).nunique()
+    df = df[df["time"].isin(have[have == 2 * len(models)].index)]
+
+    s = score(df, by=["model", "horizon"])
+    wide = s[["nmae_pct", "nrmse_pct", "nmbe_pct"]].unstack("horizon")
+    wide.columns = [f"{m}_{h}" for m, h in wide.columns]
+    wide["n_hours"] = s["n_hours"].groupby("model").first()
+    wide["gain_pct"] = 100 * (1 - wide["nmae_pct_update"] / wide["nmae_pct_d1"])
+    ens = df[df["model"] == "ensemble"]
+    ens = ens.assign(month=pd.to_datetime(ens["day"]).dt.strftime("%Y-%m"))
+    monthly = score(ens, by=["horizon", "month"])["nmae_pct"].unstack("month")
+    return {"models": wide.sort_values("nmae_pct_update"), "ensemble_monthly": monthly}

@@ -1,4 +1,8 @@
-"""Архів прогнозів NWP для D-1: для доби D — запуск 12z UTC за D-2 (config.d1_run_utc)."""
+"""Архів прогнозів NWP: для доби D — запуск 12z UTC за D-2 (config.d1_run_utc).
+
+Той самий запуск — ранкове оновлення для доби D-1 (config.update_run_utc), тож окремо його
+не завантажуємо: для доби D потрібні запуски, зібрані для D (D-1) і для D+1 (оновлення).
+"""
 
 from __future__ import annotations
 
@@ -37,20 +41,24 @@ def collect_d1(
     end: date | None = None,
     pause_s: float = 1.0,
 ) -> int:
-    """Запуски для діб D ∈ [start, end]. За замовчуванням — завтрашня доба (живий D-1).
+    """Запуски для діб D ∈ [start, end]. За замовчуванням — завтра (живий D-1) і 5 діб до нього.
 
     Повторний запуск продовжує з місця зупинки: вже збережені (model, run) пропускаються.
     """
     st = config.get_station(station_id)
     tomorrow = datetime.now(config.MARKET_TZ).date() + timedelta(days=1)
-    start, end = start or tomorrow, end or tomorrow
+    # за замовчуванням ще й 5 попередніх діб: добираємо запуски, що запізнилися чи впали
+    heal = start is None
+    start, end = start or tomorrow - timedelta(days=5), end or tomorrow
     have = _stored_runs(st.id)
     added = 0
     failed: list[date] = []
     with openmeteo.client() as http:
         for day in aemo.days(start, end):
             run = config.d1_run_utc(day)
-            todo = [m for m in models_for(run) if (m, run) not in have]
+            # при добиранні минулих діб опційні моделі (часто без запуску) не перепитуємо
+            optional = not heal or day == end
+            todo = [m for m in models_for(run, optional) if (m, run) not in have]
             if not todo:
                 continue
             try:

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { Tokens } from '~/composables/useTheme'
 import type { Metrics, Regimes } from '~/utils/types'
 
 const { tokens, theme } = useTheme()
@@ -68,6 +69,57 @@ function cellStyle(v: number | null) {
   const darkText = theme.value === 'light' ? k <= 2 : k >= 3
   return { background: ramp[k], color: darkText ? '#191919' : '#ffffff' }
 }
+
+// D-1 проти ранкового оновлення: ті самі години після 07:00 AEST
+const upd = computed(() => metrics.value?.update ?? null)
+const D1_NAME = 'D-1 · видача 11:00 напередодні'
+const UPD_NAME = 'Оновлення · видача 07:00 у добу D'
+function pairSeries(t: Tokens, d1: (number | null)[], up: (number | null)[], horizontal: boolean) {
+  const radius = horizontal ? [0, 4, 4, 0] : [4, 4, 0, 0]
+  // підписи лише на горизонтальних смугах; у вертикальних парах вони злипаються — значення в таблиці
+  const lbl = { show: horizontal, position: 'right', color: t.text2, fontSize: 11, formatter: (p: any) => fmt(p.value, 1) }
+  return [
+    { type: 'bar', name: D1_NAME, data: d1, barMaxWidth: 12, barGap: '20%', itemStyle: { color: t.s1, borderRadius: radius }, label: lbl },
+    { type: 'bar', name: UPD_NAME, data: up, barMaxWidth: 12, itemStyle: { color: t.s3, borderRadius: radius }, label: lbl },
+  ]
+}
+const updModelsOption = computed(() => {
+  const t = tokens.value
+  const U = upd.value
+  if (!U) return null
+  const rows = [...U.rows].reverse() // найкраще оновлення — зверху
+  return {
+    ...base(t),
+    legend: { ...base(t).legend, icon: 'roundRect', itemHeight: 10, itemWidth: 10 },
+    grid: { left: 8, right: 40, top: 36, bottom: 8, containLabel: true },
+    tooltip: {
+      ...base(t).tooltip, trigger: 'axis', axisPointer: { type: 'shadow', shadowStyle: { color: t.grid, opacity: 0.4 } },
+      formatter: (ps: any[]) => {
+        const r = rows[ps[0].dataIndex]
+        return `<div style="color:${t.text2};margin-bottom:4px">${esc(r.label)}</div>`
+          + `<b>${fmt(r.nmae_d1, 2)} → ${fmt(r.nmae_update, 2)} %</b> <span style="color:${t.text2}">nMAE</span><br>`
+          + `<b>${signed(-r.gain, 1)} %</b> <span style="color:${t.text2}">відносна зміна похибки</span>`
+      },
+    },
+    xAxis: valueAxis(t, '', { axisLabel: { color: t.text2, formatter: '{value} %' } }),
+    yAxis: categoryAxis(t, rows.map((r) => r.label), { axisLine: { show: false } }),
+    series: pairSeries(t, rows.map((r) => r.nmae_d1), rows.map((r) => r.nmae_update), true),
+  }
+})
+const updMonthlyOption = computed(() => {
+  const t = tokens.value
+  const M = upd.value?.monthly
+  if (!M) return null
+  return {
+    ...base(t),
+    legend: { ...base(t).legend, icon: 'roundRect', itemHeight: 10, itemWidth: 10 },
+    tooltip: { ...base(t).tooltip, ...axisTooltip(t, (v) => `Ансамбль · ${v}`, '%', 2) },
+    xAxis: categoryAxis(t, M.months.map(monthLabel)),
+    yAxis: valueAxis(t, 'nMAE, %', { min: 0 }),
+    series: pairSeries(t, M.d1, M.update, false),
+  }
+})
+const ensGain = computed(() => upd.value?.rows.find((r) => r.model === 'ensemble') ?? null)
 
 const historyOption = computed(() => {
   const t = tokens.value
@@ -195,6 +247,40 @@ const outageStats = computed(() => {
         </table>
       </div>
     </section>
+
+    <div v-if="upd" class="grid two">
+      <ChartCard title="D-1 проти ранкового оновлення"
+        :sub="`nMAE на однакових годинах після ${upd.issue_local} AEST (${upd.common_hours} світлих годин без аварій). Оновлення — запуск 12z UTC за D-1 замість D-2. Ансамбль: ${fmt(ensGain?.nmae_d1, 2)} → ${fmt(ensGain?.nmae_update, 2)} % (похибка ${signed(-(ensGain?.gain ?? 0), 1)} %).`">
+        <EChart v-if="updModelsOption" :option="updModelsOption" :height="400" label="nMAE прогнозу D-1 і ранкового оновлення за моделями" />
+        <template #table>
+          <table>
+            <thead><tr><th>Прогноз</th><th class="num">nMAE D-1, %</th><th class="num">nMAE оновл., %</th><th class="num">Зміна похибки, %</th>
+              <th class="num">nRMSE D-1, %</th><th class="num">nRMSE оновл., %</th><th class="num">Зміщення D-1, %</th><th class="num">Зміщення оновл., %</th></tr></thead>
+            <tbody>
+              <tr v-for="r in upd.rows" :key="r.model">
+                <td>{{ r.label }}</td><td class="num">{{ fmt(r.nmae_d1, 2) }}</td><td class="num">{{ fmt(r.nmae_update, 2) }}</td>
+                <td class="num">{{ signed(-r.gain, 1) }}</td><td class="num">{{ fmt(r.nrmse_d1, 2) }}</td><td class="num">{{ fmt(r.nrmse_update, 2) }}</td>
+                <td class="num">{{ signed(r.nmbe_d1, 2) }}</td><td class="num">{{ signed(r.nmbe_update, 2) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+      </ChartCard>
+      <ChartCard title="Ансамбль: D-1 і оновлення по місяцях"
+        sub="nMAE ансамблю на тих самих годинах після 07:00 AEST. Грудень неповний.">
+        <EChart v-if="updMonthlyOption" :option="updMonthlyOption" :height="400" label="nMAE ансамблю D-1 і ранкового оновлення по місяцях" />
+        <template #table>
+          <table>
+            <thead><tr><th>Місяць</th><th class="num">D-1, %</th><th class="num">Оновлення, %</th></tr></thead>
+            <tbody>
+              <tr v-for="(m, i) in upd.monthly.months" :key="m">
+                <td>{{ monthLabel(m) }}</td><td class="num">{{ fmt(upd.monthly.d1[i], 2) }}</td><td class="num">{{ fmt(upd.monthly.update[i], 2) }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+      </ChartCard>
+    </div>
 
     <ChartCard title="Довга історія: ECMWF HRES проти базових прогнозів"
       sub="nMAE за режимом потужності й роком (з березня 2024; інші моделі в архіві є лише з квітня 2026).">

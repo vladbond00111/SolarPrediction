@@ -20,6 +20,7 @@ STATIONS_FILE = Path(__file__).with_name("stations.yaml")
 
 MARKET_TZ = ZoneInfo("Etc/GMT-10")  # AEST = UTC+10; знак в Etc/ інвертований
 ISSUE_TIME_LOCAL = time(11, 0)  # видача прогнозу D-1 об 11:00 AEST (= 01:00 UTC)
+UPDATE_ISSUE_LOCAL = time(7, 0)  # ранкове оновлення в саму добу D (запуск 12z UTC за D-1)
 D1_RUN_HOUR_UTC = 12  # для доби D беремо запуск 12z UTC за D-2 (у всіх моделей однаковий)
 AVAILABILITY_MARGIN = timedelta(hours=1)  # запас до виміряної затримки появи запуску
 
@@ -157,6 +158,23 @@ def d1_run_utc(target_day: date) -> datetime:
     """Запуск NWP, який використовуємо для D-1: 12z UTC за D-2."""
     run_day = target_day - timedelta(days=2)
     return datetime.combine(run_day, time(D1_RUN_HOUR_UTC), UTC)
+
+
+def update_run_utc(target_day: date) -> datetime:
+    """Запуск для оновленого прогнозу доби D: 12z UTC за D-1 (випередження 2–26 год)."""
+    return datetime.combine(target_day - timedelta(days=1), time(D1_RUN_HOUR_UTC), UTC)
+
+
+def update_issue_utc(target_day: date) -> datetime:
+    """Момент видачі оновлення: 07:00 AEST у добу D."""
+    return datetime.combine(target_day, UPDATE_ISSUE_LOCAL, MARKET_TZ).astimezone(UTC)
+
+
+HORIZONS = {"d1": d1_run_utc, "update": update_run_utc}
+
+
+def run_for(target_day: date, horizon: str = "d1") -> datetime:
+    return HORIZONS[horizon](target_day)
 
 
 def run_available_at(model: NwpModel, run: datetime) -> datetime:

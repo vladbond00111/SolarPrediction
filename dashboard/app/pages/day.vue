@@ -11,6 +11,8 @@ const day = ref<string>(String(route.query.d ?? ''))
 const focus = ref('ecmwf_ifs')
 const showOthers = ref(false)
 const showBaselines = ref(false)
+const showUpdate = ref(true)
+const UPD = 'Ансамбль · оновлення 07:00'
 const data = shallowRef<DayData | null>(null)
 const loading = ref(false)
 const missing = ref(false)
@@ -74,8 +76,12 @@ const option = computed(() => {
       if (f[id]) series.push(line(label(id), f[id], t.muted, { lineStyle: { width: 1, color: t.muted, type: 'solid' }, z: 1 }))
     }
   }
-  if (f.satellite) series.push(line(label('satellite'), f.satellite, t.s3, { z: 2 }))
+  // модель на супутнику — орієнтир, а не прогноз: сірий пунктир
+  if (f.satellite) series.push(line(label('satellite'), f.satellite, t.muted, { z: 2, lineStyle: { width: 1.5, color: t.muted, type: [4, 3] } }))
   if (f.ensemble) series.push(line('Ансамбль', f.ensemble, t.s1, { z: 3 }))
+  const upd = D.forecasts_update?.ensemble
+  const hasUpd = showUpdate.value && !!upd && upd.some((x) => x !== null)
+  if (hasUpd) series.push(line(UPD, upd, t.s3, { z: 3 }))
   if (f[focus.value]) series.push(line(label(focus.value), f[focus.value], t.s2, { z: 3 }))
 
   // аварійні години — смуги статусного кольору (з підписом, не лише кольором)
@@ -100,6 +106,7 @@ const option = computed(() => {
   }))
   const legend = ['Факт SCADA']
   if (f.ensemble) legend.push('Ансамбль')
+  if (hasUpd) legend.push(UPD)
   if (f[focus.value]) legend.push(label(focus.value))
   if (f.satellite) legend.push(label('satellite'))
   return {
@@ -115,6 +122,10 @@ const option = computed(() => {
 const scores = computed(() => {
   const s = data.value?.nmae ?? {}
   return Object.entries(s).filter(([, v]) => v !== null).sort((a, b) => (a[1]! - b[1]!))
+})
+const afterUpdate = computed(() => {
+  const s = data.value?.nmae_after_update ?? {}
+  return Object.entries(s).sort((a, b) => a[1].update - b[1].update)
 })
 const energy = computed(() => {
   const D = data.value
@@ -135,21 +146,24 @@ const energy = computed(() => {
       </label>
       <button class="ghost" :aria-pressed="showOthers" @click="showOthers = !showOthers">Інші моделі</button>
       <button class="ghost" :aria-pressed="showBaselines" @click="showBaselines = !showBaselines">Базові прогнози</button>
+      <button class="ghost" :aria-pressed="showUpdate" @click="showUpdate = !showUpdate">Оновлення 07:00</button>
     </div>
 
     <ChartCard :title="`Прогноз D-1 і факт · ${day}`"
-      sub="Година з міткою кінця (01:00 = 00:00–01:00 AEST). Прогноз — запуск 12z UTC за D-2. Бірюзова лінія — модель станції на фактичному супутниковому опроміненні (межа якості моделі, не прогноз).">
+      sub="Година з міткою кінця (01:00 = 00:00–01:00 AEST). Прогноз D-1 — запуск 12z UTC за D-2; ранкове оновлення — запуск 12z UTC за D-1, видане о 07:00 AEST, тож починається з години 07:00–08:00. Сірий пунктир — модель станції на фактичному супутниковому опроміненні (межа якості моделі, не прогноз).">
       <p v-if="missing && !loading" class="muted">Для цієї доби немає даних.</p>
       <EChart v-if="option" :option="option" :height="380" :label="`Прогнози і факт за ${day}`" :style="{ opacity: loading ? 0.5 : 1 }" />
       <template #table>
         <table v-if="data">
           <thead><tr><th>Година</th><th class="num">Факт</th><th class="num">QC</th>
-            <th v-for="(v, id) in data.forecasts" :key="id" class="num">{{ label(String(id)) }}</th></tr></thead>
+            <th v-for="(v, id) in data.forecasts" :key="id" class="num">{{ label(String(id)) }}</th>
+            <th v-if="data.forecasts_update?.ensemble" class="num">{{ UPD }}</th></tr></thead>
           <tbody>
             <tr v-for="(h, i) in hours" :key="h">
               <td>{{ h }}</td><td class="num">{{ fmt(data.actual[i], 2) }}</td>
               <td class="num">{{ data.outage[i] ? 'аварія' : data.qc_ok[i] ? '✓' : '—' }}</td>
               <td v-for="(v, id) in data.forecasts" :key="id" class="num">{{ fmt(v[i], 2) }}</td>
+              <td v-if="data.forecasts_update?.ensemble" class="num">{{ fmt(data.forecasts_update.ensemble[i], 2) }}</td>
             </tr>
           </tbody>
         </table>
@@ -167,6 +181,20 @@ const energy = computed(() => {
             <td>{{ label(id) }}</td><td class="num">{{ fmt(v, 1) }}</td>
             <td class="num">{{ fmt(energy?.fc[id], 1) }}</td>
             <td class="num">{{ energy && energy.actual ? signed((100 * ((energy.fc[id] ?? 0) - energy.actual)) / energy.actual, 0) + ' %' : '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section v-if="afterUpdate.length" class="card">
+      <h2>Після 07:00: D-1 проти ранкового оновлення</h2>
+      <p class="sub muted small">nMAE на тих самих світлих годинах після видачі оновлення, % доступної потужності. Одна доба — шумна оцінка; середнє за тест — у розділі «Аналіз».</p>
+      <table>
+        <thead><tr><th>Прогноз</th><th class="num">D-1, %</th><th class="num">Оновлення, %</th><th class="num">Різниця, п. п.</th></tr></thead>
+        <tbody>
+          <tr v-for="[id, v] in afterUpdate" :key="id">
+            <td>{{ id === 'ensemble' ? 'Ансамбль' : label(id) }}</td><td class="num">{{ fmt(v.d1, 1) }}</td><td class="num">{{ fmt(v.update, 1) }}</td>
+            <td class="num">{{ signed(v.update - v.d1, 1) }}</td>
           </tr>
         </tbody>
       </table>

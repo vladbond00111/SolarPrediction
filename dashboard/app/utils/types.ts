@@ -7,6 +7,7 @@ export interface Meta {
   models: ModelInfo[]
   test_period: { start: string }
   d1_rule: { issue_local: string; run: string }
+  update_rule: { issue_local: string; run: string }
   freshness: Record<string, string | null>
   attribution: { name: string; text: string; url: string }[]
 }
@@ -18,6 +19,8 @@ export interface Live {
   scada: Series
   scada_hourly: Series & { n: number[] }
   forecasts: Record<string, Series>
+  /** ранкові оновлення (лише години після видачі о 07:00 AEST) на вчора й сьогодні */
+  forecasts_update: Record<string, Series>
   energy: {
     today_actual: number | null
     actual_until?: number
@@ -39,6 +42,18 @@ export interface Metrics {
   monthly: { months: string[]; rows: { model: string; label: string; nmae: (number | null)[] }[] }
   heatmap: { model: string; hours: number[]; months: string[]; nmae: (number | null)[][]; nmbe: (number | null)[][] }
   history: { periods: string[]; rows: { model: string; label: string; nmae: (number | null)[] }[] }
+  update: UpdateCmp | null
+}
+export interface UpdateRow {
+  model: string; label: string; kind: string
+  nmae_d1: number; nmae_update: number; nrmse_d1: number; nrmse_update: number
+  nmbe_d1: number; nmbe_update: number; gain: number
+}
+export interface UpdateCmp {
+  issue_local: string
+  common_hours: number
+  rows: UpdateRow[]
+  monthly: { months: string[]; d1: (number | null)[]; update: (number | null)[] }
 }
 export interface Regimes {
   index: { t: number[]; value: (number | null)[] }
@@ -52,6 +67,8 @@ export interface DayData {
   outage: boolean[]
   capacity_mw: number | null
   forecasts: Record<string, (number | null)[]>
+  forecasts_update?: Record<string, (number | null)[]>
   nmae: Record<string, number | null>
+  nmae_after_update?: Record<string, { d1: number; update: number }>
 }
 export interface MonthFile { days: Record<string, DayData> }

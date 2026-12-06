@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> None:
     fc.add_argument("--pause", type=float, default=1.0, help="пауза між запитами, с")
     sub.add_parser("fit-geometry", help="підбір нахилу/азимуту/затінення/втрат (режим A)")
     sub.add_parser("regimes", help="щоденний індекс доступності й знайдені стрибки")
-    bt = sub.add_parser("backtest", help="метрики D-1 за період (за замовч. тест B2)")
+    bt = sub.add_parser("backtest", help="метрики D-1 і ранкового оновлення (за замовч. тест B2)")
     bt.add_argument("--start", type=date.fromisoformat, default=date(2026, 4, 3))
     bt.add_argument("--end", type=date.fromisoformat, default=None)
     ex = sub.add_parser("export", help="JSON для дашборда (dashboard/public/data)")
@@ -126,3 +126,6 @@ def analysis(args) -> None:
         end = args.end or backtest.test_period()[1]
         for name, table in backtest.report(h, args.start, end, args.station).items():
             print(f"\n== {name} ({args.start} → {end})\n{table.round(2).to_string()}")
+        upd = backtest.update_comparison(h, args.start, end, args.station)
+        for name, table in upd.items():
+            print(f"\n== D-1 vs update 07:00 AEST: {name}\n{table.round(2).to_string()}")

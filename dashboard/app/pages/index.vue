@@ -8,6 +8,7 @@ const { data: meta } = useJson<Meta>('meta.json')
 
 const focus = ref('ecmwf_ifs')
 const showOthers = ref(false)
+const UPD = 'Ансамбль · оновлення 07:00'
 
 const labels = computed(() => Object.fromEntries((meta.value?.models ?? []).map((m) => [m.id, m.label])))
 const nwpIds = computed(() => (meta.value?.models ?? []).filter((m) => m.kind === 'nwp').map((m) => m.id))
@@ -63,6 +64,12 @@ const liveOption = computed(() => {
     }
   }
   if (L.forecasts.ensemble) series.push(line('Ансамбль', mid(L.forecasts.ensemble), t.s1, { z: 3 }))
+  // оновлення є лише з 07:00 кожної доби: між добами розриваємо лінію
+  const upd = L.forecasts_update?.ensemble
+  if (upd?.t.length) {
+    const pts = mid(upd).flatMap((p, i, a) => (i && p[0]! - a[i - 1]![0]! > 3_600_000 ? [[p[0]! - 1, null], p] : [p]))
+    series.push(line(UPD, pts, t.s3, { z: 3 }))
+  }
   if (L.forecasts[focus.value]) series.push(line(label(focus.value), mid(L.forecasts[focus.value]), t.s2, { z: 3 }))
   const dayStart = (iso: string) => Date.parse(`${iso}T00:00:00Z`)
   const tomorrow = L.days[2]
@@ -82,7 +89,7 @@ const liveOption = computed(() => {
   )
   return {
     ...base(t),
-    legend: { ...base(t).legend, data: ['Факт SCADA (5 хв)', 'Ансамбль', label(focus.value)] },
+    legend: { ...base(t).legend, data: ['Факт SCADA (5 хв)', 'Ансамбль', ...(upd?.t.length ? [UPD] : []), label(focus.value)] },
     tooltip: { ...base(t).tooltip, ...axisTooltip(t, (v) => `${dayLabel(Number(v))} ${hhmm(Number(v))} AEST`) },
     xAxis: timeAxis(t, { min: dayStart(L.days[0]), max: dayStart(tomorrow) + 86_400_000 }),
     yAxis: valueAxis(t, 'МВт', { min: 0, max: L.capacity_mw ? Math.ceil(L.capacity_mw + 1) : undefined }),
@@ -127,7 +134,7 @@ const rankOption = computed(() => {
     </div>
 
     <ChartCard title="Вчора, сьогодні, завтра"
-      sub="Факт — 5-хв SCADA; прогнози — середнє за годину (точка посередині години), запуск 12z UTC за D-2.">
+      sub="Факт — 5-хв SCADA; прогнози D-1 — середнє за годину (точка посередині години), запуск 12z UTC за D-2. Ранкове оновлення ансамблю (запуск 12z за D-1) з’являється о 07:00 AEST і йде з 07:00 до кінця доби.">
       <template #actions>
         <label class="muted small">Модель
           <select v-model="focus">
