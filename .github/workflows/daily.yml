@@ -38,12 +38,15 @@ jobs:
         run: |
           if [ -z "$CDSAPI_KEY" ]; then echo "CDSAPI_KEY not set, skipping CAMS"; exit 0; fi
           uv run pvfb cams
+      - name: Export dashboard JSON (метрики, доби, режими)
+        if: ${{ !cancelled() }}
+        run: uv run pvfb export
       - name: Commit data
         if: ${{ !cancelled() }}   # зберегти те, що встигли зібрати, навіть якщо крок впав
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data
+          git add data dashboard/public/data
           git diff --cached --quiet && exit 0
           git commit -m "data: daily $(date -u +%Y-%m-%d)"
           git pull --rebase

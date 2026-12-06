@@ -23,7 +23,7 @@ data/cache/
 dashboard/node_modules/
 dashboard/.nuxt/
 dashboard/.output/
-dashboard/dist/
+dashboard/dist
 
 # Editors / OS
 .vscode/

@@ -1,0 +1,424 @@
+"""Експорт агрегатів для дашборда: dashboard/public/data/*.json.
+
+Час у JSON — **«настінний» AEST у мілісекундах як UTC** (t_utc + 10 год). Дашборд малює
+вісь з `useUTC: true`, тож годинник на графіках — ринковий AEST, незалежно від поясу глядача.
+
+Файли:
+- meta.json      — станція, режими, моделі, свіжість даних, атрибуція;
+- live.json      — SCADA 5 хв за 3 доби + прогнози на вчора/сьогодні/завтра (щогодини);
+- metrics.json   — рейтинг моделей, добова енергія, «модель × місяць», «година × місяць»;
+- regimes.json   — щоденний індекс доступності, аварійні години, знайдені стрибки;
+- days/YYYY-MM.json — для кожної доби: факт, QC, прогнози всіх моделей, похибки.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from pvfb import config, storage
+from pvfb.eval import backtest, panel
+from pvfb.model import pvmodel, regimes
+from pvfb.sources import aemo, bom, openmeteo, satellite
+
+log = logging.getLogger(__name__)
+
+OUT_DIR = config.ROOT / "dashboard" / "public" / "data"
+AEST_SHIFT = pd.Timedelta(hours=10)
+TEST_START = date(2026, 4, 3)
+BASELINE_LABELS = {
+    "ensemble": "Ансамбль (середнє 7 моделей)",
+    "persistence": "Persistence (факт D-2)",
+    "climatology": "Кліматологія 30 діб",
+    "satellite": "Модель на супутнику (не прогноз)",
+}
+ATTRIBUTION = [
+    {"name": "AEMO", "text": "Source: AEMO (NEMWeb, MMSDM)", "url": "https://www.aemo.com.au"},
+    {
+        "name": "Open-Meteo",
+        "text": "Weather data by Open-Meteo.com (CC BY 4.0)",
+        "url": "https://open-meteo.com",
+    },
+    {
+        "name": "BoM",
+        "text": "© Bureau of Meteorology (CC BY 4.0)",
+        "url": "https://www.bom.gov.au",
+    },
+    {
+        "name": "Copernicus",
+        "text": "Contains modified Copernicus Climate Change Service information (ERA5); "
+        "Copernicus Atmosphere Monitoring Service information (CAMS)",
+        "url": "https://atmosphere.copernicus.eu",
+    },
+    {
+        "name": "OpenStreetMap",
+        "text": "© OpenStreetMap contributors (ODbL) — геометрія рядів",
+        "url": "https://www.openstreetmap.org/copyright",
+    },
+]
+
+
+# --- допоміжне ---------------------------------------------------------------------
+
+
+def _ms(times) -> list[int]:
+    """UTC → «настінний» AEST у мс (для осі ECharts з useUTC)."""
+    t = pd.DatetimeIndex(pd.to_datetime(times, utc=True)) + AEST_SHIFT
+    return (t.as_unit("ms").asi8).tolist()
+
+
+def _num(x, nd: int = 3):
+    if x is None:
+        return None
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(f) or math.isinf(f) else round(f, nd)
+
+
+def _nums(values, nd: int = 3) -> list:
+    return [_num(v, nd) for v in values]
+
+
+def _write(name: str, obj, out_dir: Path) -> None:
+    path = out_dir / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _model_list() -> list[dict]:
+    models = [
+        {"id": m.id, "label": m.label, "kind": "nwp", "optional": m.optional}
+        for m in config.MODELS.values()
+    ]
+    models += [
+        {"id": k, "label": v, "kind": "baseline", "optional": False}
+        for k, v in BASELINE_LABELS.items()
+    ]
+    return models
+
+
+def _kind(model_id: str) -> str:
+    if model_id in config.MODELS:
+        return "nwp"
+    return "ensemble" if model_id == "ensemble" else "baseline"
+
+
+def _label(model_id: str) -> str:
+    m = config.MODELS.get(model_id)
+    return m.label if m else BASELINE_LABELS.get(model_id, model_id)
+
+
+# --- файли -------------------------------------------------------------------------------
+
+
+def meta(st: config.Station, p: pvmodel.PlantParams) -> dict:
+    def last(source: str, col: str = "time"):
+        ts = storage.last_time(source, st.id, time_col=col)
+        return ts.isoformat() if ts is not None else None
+
+    return {
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "station": {
+            "id": st.id,
+            "name": st.name,
+            "duid": st.duid,
+            "region": st.nem_region,
+            "lat": st.lat,
+            "lon": st.lon,
+            "ac_mw": st.ac_capacity_mw,
+            "dc_mwp": st.dc_capacity_mwp,
+            "tilt_deg": p.tilt_deg,
+            "azimuth_deg": p.azimuth_deg,
+            "gcr": st.gcr,
+            "dc_loss": p.dc_loss,
+            "shade_factor": p.shade_factor,
+        },
+        "regimes": [
+            {
+                "name": r.name,
+                "start": r.start.isoformat(),
+                "end": r.end.isoformat() if r.end else None,
+                "exclude": r.exclude,
+                "availability": r.availability,
+            }
+            for r in st.regimes
+        ],
+        "models": _model_list(),
+        "test_period": {"start": TEST_START.isoformat()},
+        "d1_rule": {
+            "issue_local": config.ISSUE_TIME_LOCAL.strftime("%H:%M"),
+            "run": f"{config.D1_RUN_HOUR_UTC:02d}z UTC за D-2",
+        },
+        "freshness": {
+            "scada": last(aemo.SOURCE),
+            "nwp_run": last(openmeteo.SOURCE, "run"),
+            "satellite": last(satellite.SOURCE),
+            "bom": last(bom.SOURCE),
+        },
+        "attribution": ATTRIBUTION,
+    }
+
+
+def live(st: config.Station, fc: pd.DataFrame, now: datetime | None = None) -> dict:
+    """Остання SCADA (5 хв) + прогнози на вчора/сьогодні/завтра (година, кінець інтервалу)."""
+    now = now or datetime.now(UTC)
+    today = now.astimezone(config.MARKET_TZ).date()
+    days = [today - timedelta(days=1), today, today + timedelta(days=1)]
+    start, _ = config.target_window_utc(days[0])
+    _, end = config.target_window_utc(days[-1])
+
+    s = storage.read(aemo.SOURCE, st.id, start=start, end=end + timedelta(minutes=5))
+    hourly = aemo.to_hourly(s) if not s.empty else pd.DataFrame(columns=["time", "mw", "n"])
+
+    f = fc[fc["day"].isin(days)]
+    forecasts = {}
+    for model, g in f.groupby("model"):
+        g = g.sort_values("time")
+        forecasts[model] = {"t": _ms(g["time"]), "mw": _nums(g["fc"])}
+
+    # енергія: сьогодні до останньої повної години та завтра цілком (МВт·год)
+    last_full = hourly.loc[hourly["n"] >= 11, "time"].max() if not hourly.empty else None
+    t0, t1 = config.target_window_utc(today)
+    energy = {"today_actual": None, "today_fc_to_now": {}, "today_fc": {}, "tomorrow_fc": {}}
+    if last_full is not None and last_full > pd.Timestamp(t0):
+        h = hourly[(hourly["time"] > pd.Timestamp(t0)) & (hourly["time"] <= last_full)]
+        energy["today_actual"] = _num(h["mw"].sum(), 1)
+        energy["actual_until"] = _ms([last_full])[0]
+    for model, g in f.groupby("model"):
+        td = g[g["day"] == today]
+        energy["today_fc"][model] = _num(td["fc"].sum(), 1)
+        if last_full is not None:
+            energy["today_fc_to_now"][model] = _num(td.loc[td["time"] <= last_full, "fc"].sum(), 1)
+        energy["tomorrow_fc"][model] = _num(g.loc[g["day"] == days[-1], "fc"].sum(), 1)
+
+    obs = storage.read(bom.SOURCE, st.id)
+    weather = []
+    if not obs.empty:
+        latest = obs.sort_values("time").groupby("bom_id").tail(1)
+        for r in latest.itertuples(index=False):
+            weather.append(
+                {
+                    "station": r.name,
+                    "t": _ms([r.time])[0],
+                    "air_temp_c": _num(r.air_temp_c, 1),
+                    "cloud_oktas": _num(r.cloud_oktas, 0),
+                    "wind_kmh": _num(r.wind_kmh, 0),
+                }
+            )
+
+    regime = st.regime_on(today)
+    return {
+        "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "today": today.isoformat(),
+        "days": [d.isoformat() for d in days],
+        "capacity_mw": st.ac_capacity_mw * (regime.availability or 1.0) if regime else None,
+        "scada": {"t": _ms(s["time"]), "mw": _nums(s["mw"])},
+        "scada_hourly": {
+            "t": _ms(hourly["time"]),
+            "mw": _nums(hourly["mw"]),
+            "n": hourly["n"].astype(int).tolist(),
+        },
+        "forecasts": forecasts,
+        "energy": energy,
+        "weather": weather,
+    }
+
+
+def metrics(ev: pd.DataFrame, end: date) -> dict:
+    d = ev[(ev["day"] >= TEST_START) & (ev["day"] <= end) & ev["daylight"]]
+    main = [m.id for m in config.MODELS.values() if not m.optional]
+    models = [*main, "ensemble", "persistence", "climatology"]
+    c = backtest.common_hours(d, models)
+    rep_hourly = backtest.score(c[c["qc_ok"]]).join(
+        backtest.score(c)[["nmae_pct"]].rename(columns={"nmae_pct": "nmae_raw_pct"})
+    )
+    rep_hourly["skill"] = 1 - rep_hourly["nrmse_pct"] / rep_hourly.loc["persistence", "nrmse_pct"]
+    rep_daily = backtest.score_daily(backtest.daily_energy(c))
+    ranking = rep_hourly.join(rep_daily).sort_values("nmae_pct")
+
+    c = c.assign(
+        month=pd.to_datetime(c["day"]).dt.strftime("%Y-%m"),
+        hour=(c["time"] + AEST_SHIFT).dt.hour.replace(0, 24),
+    )
+    ok = c[c["qc_ok"]]
+    monthly = backtest.score(ok, by=["model", "month"])["nmae_pct"].unstack("month")
+    monthly = monthly.reindex(ranking.index)
+    ens = ok[ok["model"] == "ensemble"]
+    heat = backtest.score(ens, by=["hour", "month"])
+    heat_nmae = heat["nmae_pct"].unstack("month").sort_index()
+    heat_bias = heat["nmbe_pct"].unstack("month").reindex_like(heat_nmae)
+
+    # довга історія HRES (з 03.2024) за режимом і роком
+    hist = ev[ev["daylight"] & ev["model"].isin(["ecmwf_ifs", "persistence", "climatology"])]
+    hist = backtest.common_hours(hist, ["ecmwf_ifs", "persistence", "climatology"])
+    hist = hist.assign(
+        period=hist["regime"].astype(str) + " " + pd.to_datetime(hist["day"]).dt.year.astype(str)
+    )
+    hres = backtest.score(hist[hist["qc_ok"]], by=["model", "period"])["nmae_pct"].unstack("period")
+
+    return {
+        "period": {"start": TEST_START.isoformat(), "end": end.isoformat()},
+        "common_hours": int(c["time"].nunique()),
+        "ranking": [
+            {
+                "model": m,
+                "label": _label(m),
+                "kind": _kind(m),
+                "n_hours": int(r.n_hours),
+                "nmae": _num(r.nmae_pct, 2),
+                "nrmse": _num(r.nrmse_pct, 2),
+                "nmbe": _num(r.nmbe_pct, 2),
+                "nmae_raw": _num(r.nmae_raw_pct, 2),
+                "skill": _num(r.skill, 3),
+                "n_days": int(r.n_days) if not pd.isna(r.n_days) else None,
+                "daily_nmae": _num(r.daily_nmae_pct, 2),
+                "daily_nmbe": _num(r.daily_nmbe_pct, 2),
+            }
+            for m, r in ranking.iterrows()
+        ],
+        "monthly": {
+            "months": list(monthly.columns),
+            "rows": [
+                {"model": m, "label": _label(m), "nmae": _nums(monthly.loc[m], 2)}
+                for m in monthly.index
+            ],
+        },
+        "heatmap": {
+            "model": "ensemble",
+            "hours": [int(h) for h in heat_nmae.index],
+            "months": list(heat_nmae.columns),
+            "nmae": [_nums(row, 2) for row in heat_nmae.to_numpy()],
+            "nmbe": [_nums(row, 2) for row in heat_bias.to_numpy()],
+        },
+        "history": {
+            "periods": list(hres.columns),
+            "rows": [
+                {"model": m, "label": _label(m), "nmae": _nums(hres.loc[m], 2)} for m in hres.index
+            ],
+        },
+    }
+
+
+def regimes_json(h: pd.DataFrame, st: config.Station, p: pvmodel.PlantParams) -> dict:
+    idx = regimes.daily_index(h, p)
+    steps = regimes.detect_steps(idx, window=21, min_change=0.2)
+    day_hours = h[h["daylight"]]
+    outage = day_hours.groupby("market_day")["outage"].sum()
+    days = pd.to_datetime(pd.Series(outage.index))
+    return {
+        "index": {
+            "t": _ms(pd.to_datetime(pd.Series(idx.index)).dt.tz_localize("UTC")),
+            "value": _nums(idx.to_numpy(), 3),
+        },
+        "outage_hours": {
+            "t": _ms(days.dt.tz_localize("UTC")),
+            "hours": outage.astype(int).tolist(),
+        },
+        "steps": [
+            {
+                "day": s.day.isoformat(),
+                "before": _num(s.before),
+                "after": _num(s.after),
+                "change": _num(s.change),
+            }
+            for s in steps
+        ],
+        "regimes": [
+            {
+                "name": r.name,
+                "start": r.start.isoformat(),
+                "end": r.end.isoformat() if r.end else None,
+                "availability": r.availability,
+                "exclude": r.exclude,
+            }
+            for r in st.regimes
+        ],
+    }
+
+
+def day_files(ev: pd.DataFrame, h: pd.DataFrame) -> dict[str, dict]:
+    """days/YYYY-MM.json: по добі — 24 значення на години 01…24 (кінець години, AEST)."""
+    hrs = h[["time", "market_day", "mw", "qc_ok", "outage", "daylight"]].copy()
+    hrs["hour"] = (hrs["time"] + AEST_SHIFT).dt.hour.replace(0, 24)
+    fc = ev[["model", "day", "time", "fc"]].copy()
+    fc["hour"] = (fc["time"] + AEST_SHIFT).dt.hour.replace(0, 24)
+
+    actual = {d: g.set_index("hour") for d, g in hrs.groupby("market_day")}
+    out: dict[str, dict] = {}
+    for d, g in fc.groupby("day"):
+        a = actual.get(d)
+        if a is None:
+            continue
+        a = a.reindex(range(1, 25))
+        series = {
+            m: _nums(gg.set_index("hour")["fc"].reindex(range(1, 25)), 3)
+            for m, gg in g.groupby("model")
+        }
+        ok = (a["qc_ok"].fillna(False) & a["daylight"].fillna(False)).to_numpy(bool)
+        cap = ev.loc[ev["day"] == d, "cap"].dropna()
+        cap = float(cap.iloc[0]) if len(cap) else None
+        scores = {}
+        if cap and ok.any():
+            obs = a["mw"].to_numpy(float)
+            for m, vals in series.items():
+                v = np.array([np.nan if x is None else x for x in vals], dtype=float)
+                mask = ok & ~np.isnan(v) & ~np.isnan(obs)
+                if mask.any():
+                    scores[m] = _num(100 * np.mean(np.abs(v[mask] - obs[mask])) / cap, 2)
+        month = d.strftime("%Y-%m")
+        out.setdefault(month, {"days": {}})["days"][d.isoformat()] = {
+            "actual": _nums(a["mw"], 3),
+            "qc_ok": a["qc_ok"].fillna(False).astype(bool).tolist(),
+            "outage": a["outage"].fillna(False).astype(bool).tolist(),
+            "capacity_mw": _num(cap, 2),
+            "forecasts": series,
+            "nmae": scores,
+        }
+    return out
+
+
+# --- точки входу ----------------------------------------------------------------------------
+
+
+def _live_forecasts(station_id: str) -> pd.DataFrame:
+    """Прогнози всіх моделей + ансамбль, включно з добами без факту (сьогодні, завтра)."""
+    fc = backtest.nwp_power(station_id)
+    main = [m.id for m in config.MODELS.values() if not m.optional]
+    return pd.concat([fc, backtest.ensemble(fc, main)], ignore_index=True)
+
+
+def export_live(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
+    """Легкий експорт для щогодинного job: live.json + meta.json."""
+    st = config.get_station(station_id)
+    p = pvmodel.PlantParams.from_station(st)
+    _write("live.json", live(st, _live_forecasts(station_id)), out_dir)
+    _write("meta.json", meta(st, p), out_dir)
+    log.info("export live → %s", out_dir)
+
+
+def export_all(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
+    st = config.get_station(station_id)
+    p = pvmodel.PlantParams.from_station(st)
+    h = panel.build(station_id, p)
+    ev = backtest.evaluation_frame(h, station_id)
+    end = datetime.now(config.MARKET_TZ).date() - timedelta(days=1)
+
+    _write("meta.json", meta(st, p), out_dir)
+    _write("live.json", live(st, _live_forecasts(station_id)), out_dir)
+    _write("metrics.json", metrics(ev, end), out_dir)
+    _write("regimes.json", regimes_json(h, st, p), out_dir)
+    months = day_files(ev, h)
+    for month, obj in months.items():
+        _write(f"days/{month}.json", obj, out_dir)
+    _write("days/index.json", {"months": sorted(months)}, out_dir)
+    log.info("export all → %s (%d month files)", out_dir, len(months))

@@ -1,0 +1,178 @@
+<script setup lang="ts">
+import type { Live, Meta, Metrics } from '~/utils/types'
+
+const { tokens } = useTheme()
+const { data: live } = useJson<Live>('live.json')
+const { data: metrics } = useJson<Metrics>('metrics.json')
+const { data: meta } = useJson<Meta>('meta.json')
+
+const focus = ref('ecmwf_ifs')
+const showOthers = ref(false)
+
+const labels = computed(() => Object.fromEntries((meta.value?.models ?? []).map((m) => [m.id, m.label])))
+const nwpIds = computed(() => (meta.value?.models ?? []).filter((m) => m.kind === 'nwp').map((m) => m.id))
+const label = (id: string) => labels.value[id] ?? id
+
+const last = computed(() => {
+  const s = live.value?.scada
+  if (!s || !s.t.length) return null
+  return { t: s.t[s.t.length - 1], mw: s.mw[s.mw.length - 1] }
+})
+
+const tiles = computed(() => {
+  const e = live.value?.energy
+  if (!e) return []
+  const best = metrics.value?.ranking.find((r) => r.kind === 'nwp')
+  const ens = metrics.value?.ranking.find((r) => r.model === 'ensemble')
+  const fcNow = e.today_fc_to_now.ensemble
+  const diff = e.today_actual !== null && fcNow ? (100 * (e.today_actual - fcNow)) / fcNow : null
+  return [
+    {
+      label: `Сьогодні, факт до ${e.actual_until ? hhmm(e.actual_until) : '—'}`,
+      value: fmt(e.today_actual, 1), unit: 'МВт·год',
+      note: `прогноз ансамблю на цей час: ${fmt(fcNow, 1)} (${signed(diff, 0)}%)`,
+    },
+    {
+      label: 'Прогноз на сьогодні, вся доба',
+      value: fmt(e.today_fc.ensemble, 0), unit: 'МВт·год',
+      note: `діапазон моделей: ${fmt(Math.min(...nwpIds.value.map((m) => e.today_fc[m] ?? Infinity)), 0)}–${fmt(Math.max(...nwpIds.value.map((m) => e.today_fc[m] ?? -Infinity)), 0)}`,
+    },
+    {
+      label: 'Прогноз D-1 на завтра',
+      value: fmt(e.tomorrow_fc.ensemble, 0), unit: 'МВт·год',
+      note: 'ансамбль, запуск 12z UTC за D-2',
+    },
+    {
+      label: `Точність на тесті (${metrics.value ? monthLabel(metrics.value.period.start.slice(0, 7)) : ''} — ${metrics.value ? monthLabel(metrics.value.period.end.slice(0, 7)) : ''})`,
+      value: `${fmt(ens?.nmae, 1)} %`, unit: 'nMAE',
+      note: best ? `ансамбль; найкраща окрема модель — ${best.label}, ${fmt(best.nmae, 1)} %` : '',
+    },
+  ]
+})
+
+const liveOption = computed(() => {
+  const t = tokens.value
+  const L = live.value
+  if (!L) return null
+  const mid = (s: { t: number[]; mw: (number | null)[] }) => s.t.map((x, i) => [x - 1_800_000, s.mw[i]])
+  const series: any[] = []
+  if (showOthers.value) {
+    for (const id of nwpIds.value) {
+      if (id === focus.value || !L.forecasts[id]) continue
+      series.push(line(label(id), mid(L.forecasts[id]), t.muted, { lineStyle: { width: 1, color: t.muted }, z: 1 }))
+    }
+  }
+  if (L.forecasts.ensemble) series.push(line('Ансамбль', mid(L.forecasts.ensemble), t.s1, { z: 3 }))
+  if (L.forecasts[focus.value]) series.push(line(label(focus.value), mid(L.forecasts[focus.value]), t.s2, { z: 3 }))
+  const dayStart = (iso: string) => Date.parse(`${iso}T00:00:00Z`)
+  const tomorrow = L.days[2]
+  series.push(
+    line('Факт SCADA (5 хв)', L.scada.t.map((x, i) => [x, L.scada.mw[i]]), t.text, {
+      z: 4,
+      markLine: last.value ? {
+        silent: true, symbol: 'none', label: { formatter: 'зараз', color: t.text2, position: 'insideEndTop' },
+        lineStyle: { color: t.axis, width: 1, type: 'solid' }, data: [{ xAxis: last.value.t }],
+      } : undefined,
+      markArea: {
+        silent: true, itemStyle: { color: t.grid, opacity: 0.35 },
+        label: { color: t.text2, position: 'insideTop', fontSize: 11 },
+        data: [[{ name: 'завтра: лише прогноз', xAxis: dayStart(tomorrow) }, { xAxis: dayStart(tomorrow) + 86_400_000 }]],
+      },
+    }),
+  )
+  return {
+    ...base(t),
+    legend: { ...base(t).legend, data: ['Факт SCADA (5 хв)', 'Ансамбль', label(focus.value)] },
+    tooltip: { ...base(t).tooltip, ...axisTooltip(t, (v) => `${dayLabel(Number(v))} ${hhmm(Number(v))} AEST`) },
+    xAxis: timeAxis(t, { min: dayStart(L.days[0]), max: dayStart(tomorrow) + 86_400_000 }),
+    yAxis: valueAxis(t, 'МВт', { min: 0, max: L.capacity_mw ? Math.ceil(L.capacity_mw + 1) : undefined }),
+    series,
+  }
+})
+
+const rankOption = computed(() => {
+  const t = tokens.value
+  const rows = [...(metrics.value?.ranking ?? [])].reverse()
+  return {
+    ...base(t),
+    grid: { left: 8, right: 56, top: 8, bottom: 8, containLabel: true },
+    tooltip: {
+      ...base(t).tooltip, trigger: 'item',
+      formatter: (p: any) => {
+        const r = rows[p.dataIndex]
+        return `<b>${fmt(r.nmae, 2)} %</b> <span style="color:${t.text2}">nMAE · ${esc(r.label)}</span><br>`
+          + `<span style="color:${t.text2}">nRMSE ${fmt(r.nrmse, 2)} % · зміщення ${signed(r.nmbe, 2)} % · skill ${fmt(r.skill, 2)}</span>`
+      },
+    },
+    xAxis: valueAxis(t, '', { axisLabel: { color: t.text2, formatter: '{value} %' } }),
+    yAxis: categoryAxis(t, rows.map((r) => r.label), { axisLine: { show: false } }),
+    series: [{
+      type: 'bar', barMaxWidth: 16,
+      data: rows.map((r) => ({
+        value: r.nmae,
+        itemStyle: { color: r.kind === 'baseline' ? t.muted : t.s1, borderRadius: [0, 4, 4, 0] },
+      })),
+      label: { show: true, position: 'right', color: t.text, formatter: (p: any) => `${fmt(p.value, 1)} %` },
+    }],
+  }
+})
+</script>
+
+<template>
+  <div>
+    <div class="grid tiles">
+      <StatTile hero label="Потужність зараз" :value="last ? fmt(last.mw, 1) : '—'" unit="МВт"
+        :note="last ? `SCADA о ${hhmm(last.t)} AEST · доступно ~${fmt(live?.capacity_mw, 1)} з 20 МВт` : ''" />
+      <StatTile v-for="x in tiles" :key="x.label" v-bind="x" />
+    </div>
+
+    <ChartCard title="Вчора, сьогодні, завтра"
+      sub="Факт — 5-хв SCADA; прогнози — середнє за годину (точка посередині години), запуск 12z UTC за D-2.">
+      <template #actions>
+        <label class="muted small">Модель
+          <select v-model="focus">
+            <option v-for="id in nwpIds" :key="id" :value="id">{{ label(id) }}</option>
+          </select>
+        </label>
+        <button class="ghost" :aria-pressed="showOthers" @click="showOthers = !showOthers">
+          {{ showOthers ? 'Сховати інші моделі' : 'Показати інші моделі' }}
+        </button>
+      </template>
+      <EChart v-if="liveOption" :option="liveOption" :height="360" label="Факт і прогнози потужності за три доби" />
+      <template #table>
+        <table v-if="live">
+          <thead><tr><th>Модель</th><th v-for="d in live.days" :key="d" class="num">{{ d }}, МВт·год</th></tr></thead>
+          <tbody>
+            <tr v-for="(s, id) in live.forecasts" :key="id">
+              <td>{{ label(String(id)) }}</td>
+              <td class="num">—</td>
+              <td class="num">{{ fmt(live.energy.today_fc[id], 1) }}</td>
+              <td class="num">{{ fmt(live.energy.tomorrow_fc[id], 1) }}</td>
+            </tr>
+            <tr><td>Факт (до останньої повної години)</td><td class="num">—</td><td class="num">{{ fmt(live.energy.today_actual, 1) }}</td><td class="num">—</td></tr>
+          </tbody>
+        </table>
+      </template>
+    </ChartCard>
+
+    <ChartCard v-if="metrics" title="Рейтинг прогнозів D-1"
+      :sub="`nMAE погодинно, % від доступної потужності; тест ${metrics.period.start} — ${metrics.period.end}, ${metrics.ranking[0]?.n_hours} спільних світлих годин без аварій. Сірі — базові прогнози.`">
+      <EChart :option="rankOption" :height="380" label="Рейтинг моделей за nMAE" />
+      <template #table>
+        <table>
+          <thead>
+            <tr><th>Прогноз</th><th class="num">nMAE, %</th><th class="num">nRMSE, %</th><th class="num">Зміщення, %</th>
+              <th class="num">nMAE з аваріями, %</th><th class="num">Skill vs persistence</th><th class="num">Добова енергія nMAE, %</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in metrics.ranking" :key="r.model">
+              <td>{{ r.label }}</td><td class="num">{{ fmt(r.nmae, 2) }}</td><td class="num">{{ fmt(r.nrmse, 2) }}</td>
+              <td class="num">{{ signed(r.nmbe, 2) }}</td><td class="num">{{ fmt(r.nmae_raw, 2) }}</td>
+              <td class="num">{{ fmt(r.skill, 2) }}</td><td class="num">{{ fmt(r.daily_nmae, 1) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
+    </ChartCard>
+  </div>
+</template>

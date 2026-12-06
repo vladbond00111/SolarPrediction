@@ -37,6 +37,8 @@ def main(argv: list[str] | None = None) -> None:
     bt = sub.add_parser("backtest", help="метрики D-1 за період (за замовч. тест B2)")
     bt.add_argument("--start", type=date.fromisoformat, default=date(2026, 4, 3))
     bt.add_argument("--end", type=date.fromisoformat, default=None)
+    ex = sub.add_parser("export", help="JSON для дашборда (dashboard/public/data)")
+    ex.add_argument("--live", action="store_true", help="лише live.json + meta.json")
     cm = sub.add_parser("cams", help="CAMS 15 хв (потрібен токен ADS)")
     cm.add_argument("--start", type=date.fromisoformat, default=None)
     cm.add_argument("--end", type=date.fromisoformat, default=None)
@@ -62,6 +64,10 @@ def main(argv: list[str] | None = None) -> None:
         forecasts.collect_d1(args.station, args.start, args.end, args.pause)
     elif args.cmd in ("fit-geometry", "regimes", "backtest"):
         analysis(args)
+    elif args.cmd == "export":
+        from pvfb.pipeline import export
+
+        (export.export_live if args.live else export.export_all)(args.station)
     elif args.cmd == "cams":
         weather.collect_cams(args.station, args.start, args.end)
     elif args.cmd == "scada-coverage":

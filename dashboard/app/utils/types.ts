@@ -1,0 +1,57 @@
+export interface Series { t: number[]; mw: (number | null)[] }
+export interface ModelInfo { id: string; label: string; kind: 'nwp' | 'ensemble' | 'baseline'; optional: boolean }
+export interface Meta {
+  generated_at: string
+  station: { name: string; duid: string; region: string; ac_mw: number; dc_mwp: number; tilt_deg: number; azimuth_deg: number; gcr: number; dc_loss: number; shade_factor: number; lat: number; lon: number }
+  regimes: { name: string; start: string; end: string | null; exclude: boolean; availability: number | null }[]
+  models: ModelInfo[]
+  test_period: { start: string }
+  d1_rule: { issue_local: string; run: string }
+  freshness: Record<string, string | null>
+  attribution: { name: string; text: string; url: string }[]
+}
+export interface Live {
+  generated_at: string
+  today: string
+  days: string[]
+  capacity_mw: number | null
+  scada: Series
+  scada_hourly: Series & { n: number[] }
+  forecasts: Record<string, Series>
+  energy: {
+    today_actual: number | null
+    actual_until?: number
+    today_fc_to_now: Record<string, number | null>
+    today_fc: Record<string, number | null>
+    tomorrow_fc: Record<string, number | null>
+  }
+  weather: { station: string; t: number; air_temp_c: number | null; cloud_oktas: number | null; wind_kmh: number | null }[]
+}
+export interface RankRow {
+  model: string; label: string; kind: string; n_hours: number
+  nmae: number; nrmse: number; nmbe: number; nmae_raw: number; skill: number
+  n_days: number | null; daily_nmae: number | null; daily_nmbe: number | null
+}
+export interface Metrics {
+  period: { start: string; end: string }
+  common_hours: number
+  ranking: RankRow[]
+  monthly: { months: string[]; rows: { model: string; label: string; nmae: (number | null)[] }[] }
+  heatmap: { model: string; hours: number[]; months: string[]; nmae: (number | null)[][]; nmbe: (number | null)[][] }
+  history: { periods: string[]; rows: { model: string; label: string; nmae: (number | null)[] }[] }
+}
+export interface Regimes {
+  index: { t: number[]; value: (number | null)[] }
+  outage_hours: { t: number[]; hours: number[] }
+  steps: { day: string; before: number; after: number; change: number }[]
+  regimes: { name: string; start: string; end: string | null; availability: number | null; exclude: boolean }[]
+}
+export interface DayData {
+  actual: (number | null)[]
+  qc_ok: boolean[]
+  outage: boolean[]
+  capacity_mw: number | null
+  forecasts: Record<string, (number | null)[]>
+  nmae: Record<string, number | null>
+}
+export interface MonthFile { days: Record<string, DayData> }

@@ -25,12 +25,15 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --no-dev
       - run: uv run pvfb hourly
+      - name: Export live JSON for the dashboard
+        if: ${{ !cancelled() }}
+        run: uv run pvfb export --live
       - name: Commit data
         if: ${{ !cancelled() }}   # зберегти те, що встигли зібрати, навіть якщо крок впав
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data
+          git add data dashboard/public/data
           git diff --cached --quiet && exit 0
           git commit -m "data: hourly $(date -u +%Y-%m-%dT%H:%MZ)"
           git pull --rebase

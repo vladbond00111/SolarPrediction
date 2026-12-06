@@ -1,0 +1,226 @@
+<script setup lang="ts">
+import type { Metrics, Regimes } from '~/utils/types'
+
+const { tokens, theme } = useTheme()
+const { data: metrics } = useJson<Metrics>('metrics.json')
+const { data: reg } = useJson<Regimes>('regimes.json')
+
+// Послідовна шкала одного відтінку (синій): світла — «більше = темніше», темна — «більше = яскравіше»
+const SEQ = {
+  light: ['#e6f0fc', '#b6d5f8', '#6aabf1', '#2370cd', '#0e3d7e'],
+  dark: ['#14263d', '#0f4a96', '#257de0', '#6aabf1', '#b6d5f8'],
+}
+// Розбіжна шкала: синій (недопрогноз) ↔ сірий нуль ↔ червоний (перепрогноз)
+const DIV = {
+  light: ['#1757ac', '#84b9f3', '#efefef', '#f59a9a', '#b72e2f'],
+  dark: ['#519ced', '#1b4f8f', '#383838', '#8f2f30', '#eb6263'],
+}
+
+function heatOption(kind: 'nmae' | 'nmbe') {
+  const t = tokens.value
+  const H = metrics.value?.heatmap
+  if (!H) return null
+  const grid = kind === 'nmae' ? H.nmae : H.nmbe
+  const data: [number, number, number | null][] = []
+  grid.forEach((row, yi) => row.forEach((v, xi) => data.push([xi, yi, v])))
+  const vals = data.map((d) => d[2]).filter((v): v is number => v !== null)
+  const lim = kind === 'nmbe' ? Math.ceil(Math.max(...vals.map(Math.abs))) : Math.ceil(Math.max(...vals))
+  return {
+    ...base(t),
+    legend: { show: false },
+    grid: { left: 8, right: 16, top: 8, bottom: 56, containLabel: true },
+    tooltip: {
+      ...base(t).tooltip, trigger: 'item',
+      formatter: (p: any) => `<b>${kind === 'nmbe' ? signed(p.value[2], 1) : fmt(p.value[2], 1)} %</b> `
+        + `<span style="color:${t.text2}">${kind === 'nmae' ? 'nMAE' : 'зміщення'} · ${monthLabel(H.months[p.value[0]])}, година до ${String(H.hours[p.value[1]]).padStart(2, '0')}:00</span>`,
+    },
+    xAxis: categoryAxis(t, H.months.map(monthLabel), { splitArea: { show: false } }),
+    yAxis: categoryAxis(t, H.hours.map((h) => `${String(h).padStart(2, '0')}:00`), { axisLine: { show: false } }),
+    visualMap: {
+      type: 'continuous', orient: 'horizontal', left: 'center', bottom: 0, itemHeight: 160, itemWidth: 10,
+      min: kind === 'nmbe' ? -lim : 0, max: lim, calculable: false,
+      text: kind === 'nmbe' ? [`+${lim} % перепрогноз`, `−${lim} % недопрогноз`] : [`${lim} %`, '0 %'],
+      textStyle: { color: t.text2, fontSize: 11 },
+      inRange: { color: (kind === 'nmbe' ? DIV : SEQ)[theme.value] },
+    },
+    series: [{
+      type: 'heatmap', data,
+      itemStyle: { borderColor: t.surface, borderWidth: 2, borderRadius: 2 },
+      emphasis: { itemStyle: { borderColor: t.text, borderWidth: 1 } },
+    }],
+  }
+}
+const heatNmae = computed(() => heatOption('nmae'))
+const heatBias = computed(() => heatOption('nmbe'))
+
+// таблиця «модель × місяць» з тлом за послідовною шкалою
+// шкала — за моделями NWP і ансамблем; базові прогнози (гірші) просто впираються в найтемніший крок
+const monthRange = computed(() => {
+  const rows = (metrics.value?.monthly.rows ?? []).filter((r) => !['persistence', 'climatology'].includes(r.model))
+  const v = rows.flatMap((r) => r.nmae).filter((x): x is number => x !== null)
+  return { min: Math.min(...v), max: Math.max(...v) }
+})
+function cellStyle(v: number | null) {
+  if (v === null) return {}
+  const ramp = SEQ[theme.value]
+  const { min, max } = monthRange.value
+  const k = Math.min(ramp.length - 1, Math.max(0, Math.round(((v - min) / (max - min || 1)) * (ramp.length - 1))))
+  const darkText = theme.value === 'light' ? k <= 2 : k >= 3
+  return { background: ramp[k], color: darkText ? '#191919' : '#ffffff' }
+}
+
+const historyOption = computed(() => {
+  const t = tokens.value
+  const H = metrics.value?.history
+  if (!H) return null
+  const order = ['ecmwf_ifs', 'climatology', 'persistence']
+  const colors = [t.s1, t.s2, t.s3]
+  const rows = order.map((m) => H.rows.find((r) => r.model === m)).filter(Boolean) as typeof H.rows
+  return {
+    ...base(t),
+    legend: { ...base(t).legend, icon: 'roundRect', itemHeight: 10, itemWidth: 10 },
+    tooltip: { ...base(t).tooltip, ...axisTooltip(t, (v) => `Період ${v}`, '%', 1) },
+    xAxis: categoryAxis(t, H.periods),
+    yAxis: valueAxis(t, 'nMAE, %', { min: 0 }),
+    series: rows.map((r, i) => ({
+      type: 'bar', name: r.label, data: r.nmae, barMaxWidth: 20, barGap: '15%',
+      itemStyle: { color: colors[i], borderRadius: [4, 4, 0, 0] },
+      label: i === 0 ? { show: true, position: 'top', color: t.text, formatter: (p: any) => fmt(p.value, 1) } : undefined,
+    })),
+  }
+})
+
+const regimeOption = computed(() => {
+  const t = tokens.value
+  const R = reg.value
+  if (!R) return null
+  const day = (iso: string) => Date.parse(`${iso}T00:00:00Z`)
+  const bands = R.regimes.map((r) => [
+    { name: r.exclude ? '' : `режим ${r.name}${r.availability ? ` · ${Math.round(r.availability * 100)} %` : ''}`, xAxis: day(r.start),
+      itemStyle: { color: r.exclude ? t.wash : 'transparent' } },
+    { xAxis: r.end ? day(r.end) + 86_400_000 : R.index.t[R.index.t.length - 1] },
+  ])
+  const biggest = R.steps.reduce<number>((k, s, i) => (Math.abs(s.change) > Math.abs(R.steps[k]?.change ?? 0) ? i : k), 0)
+  return {
+    ...base(t),
+    ...single(t),
+    tooltip: {
+      ...base(t).tooltip, trigger: 'item',
+      formatter: (p: any) => `<b>${fmt(p.value[1], 2)}</b> <span style="color:${t.text2}">індекс доступності · ${isoDay(p.value[0])}</span>`,
+    },
+    xAxis: timeAxis(t),
+    yAxis: valueAxis(t, '', { min: 0, max: 1.3 }),
+    series: [{
+      type: 'scatter', name: 'Індекс доби', symbolSize: 5,
+      data: R.index.t.map((x, i) => [x, R.index.value[i]]),
+      itemStyle: { color: t.s1, opacity: 0.55 },
+      markArea: { silent: true, label: { color: t.text2, position: 'insideTopLeft', fontSize: 11 }, data: bands },
+      markLine: {
+        silent: true, symbol: 'none', lineStyle: { color: t.text2, width: 1, type: 'solid' },
+        label: { color: t.text2, fontSize: 11, formatter: (p: any) => p.name },
+        // підпис лише в найбільшого стрибка; решта — у таблиці та підказці
+        data: R.steps.map((s, i) => ({
+          xAxis: day(s.day), name: `${s.day} ${signed(100 * s.change, 0)} %`,
+          label: { show: i === biggest, position: 'insideEndTop' },
+        })),
+      },
+    }],
+  }
+})
+
+const outageOption = computed(() => {
+  const t = tokens.value
+  const R = reg.value
+  if (!R) return null
+  return {
+    ...base(t),
+    ...single(t),
+    tooltip: {
+      ...base(t).tooltip, trigger: 'item',
+      formatter: (p: any) => `<b>${p.value[1]} год</b> <span style="color:${t.text2}">аварійних світлих годин · ${isoDay(p.value[0])}</span>`,
+    },
+    xAxis: timeAxis(t),
+    yAxis: valueAxis(t, '', { min: 0, minInterval: 1 }),
+    series: [{
+      type: 'bar', name: 'Аварійні години', barMaxWidth: 3,
+      data: R.outage_hours.t.map((x, i) => [x, R.outage_hours.hours[i]]).filter((d) => d[1] > 0),
+      itemStyle: { color: t.serious, borderRadius: [2, 2, 0, 0] },
+    }],
+  }
+})
+const outageStats = computed(() => {
+  const R = reg.value
+  if (!R) return null
+  const total = R.outage_hours.hours.reduce((a, b) => a + b, 0)
+  const days = R.outage_hours.hours.filter((h) => h > 0).length
+  return { total, days }
+})
+</script>
+
+<template>
+  <div>
+    <div class="grid two">
+      <ChartCard title="Де помиляється ансамбль: nMAE" sub="Година доби (кінець години, AEST) × місяць, тестовий період. Насиченіший колір — більша похибка.">
+        <EChart v-if="heatNmae" :option="heatNmae" :height="420" label="Теплова карта nMAE ансамблю: година × місяць" />
+        <template #table>
+          <table v-if="metrics">
+            <thead><tr><th>Година</th><th v-for="m in metrics.heatmap.months" :key="m" class="num">{{ monthLabel(m) }}</th></tr></thead>
+            <tbody><tr v-for="(row, i) in metrics.heatmap.nmae" :key="i"><td>{{ metrics.heatmap.hours[i] }}:00</td><td v-for="(v, j) in row" :key="j" class="num">{{ fmt(v, 1) }}</td></tr></tbody>
+          </table>
+        </template>
+      </ChartCard>
+      <ChartCard title="Систематичне зміщення ансамблю" sub="Середнє (прогноз − факт), % доступної потужності. Червоне — перепрогноз, синє — недопрогноз.">
+        <EChart v-if="heatBias" :option="heatBias" :height="420" label="Теплова карта зміщення ансамблю: година × місяць" />
+        <template #table>
+          <table v-if="metrics">
+            <thead><tr><th>Година</th><th v-for="m in metrics.heatmap.months" :key="m" class="num">{{ monthLabel(m) }}</th></tr></thead>
+            <tbody><tr v-for="(row, i) in metrics.heatmap.nmbe" :key="i"><td>{{ metrics.heatmap.hours[i] }}:00</td><td v-for="(v, j) in row" :key="j" class="num">{{ signed(v, 1) }}</td></tr></tbody>
+          </table>
+        </template>
+      </ChartCard>
+    </div>
+
+    <section v-if="metrics" class="card">
+      <h2>Модель × місяць</h2>
+      <p class="sub muted small">nMAE, % доступної потужності; ті самі спільні години, що й у рейтингу. Насиченіший колір — гірше; шкала — за моделями NWP. Грудень неповний.</p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Прогноз</th><th v-for="m in metrics.monthly.months" :key="m" class="num">{{ monthLabel(m) }}</th></tr></thead>
+          <tbody>
+            <tr v-for="r in metrics.monthly.rows" :key="r.model">
+              <td>{{ r.label }}</td>
+              <td v-for="(v, j) in r.nmae" :key="j" class="num" :style="cellStyle(v)">{{ fmt(v, 1) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <ChartCard title="Довга історія: ECMWF HRES проти базових прогнозів"
+      sub="nMAE за режимом потужності й роком (з березня 2024; інші моделі в архіві є лише з квітня 2026).">
+      <EChart v-if="historyOption" :option="historyOption" :height="300" label="nMAE ECMWF HRES, кліматології та persistence за періодами" />
+      <template #table>
+        <table v-if="metrics">
+          <thead><tr><th>Прогноз</th><th v-for="p in metrics.history.periods" :key="p" class="num">{{ p }}</th></tr></thead>
+          <tbody><tr v-for="r in metrics.history.rows" :key="r.model"><td>{{ r.label }}</td><td v-for="(v, j) in r.nmae" :key="j" class="num">{{ fmt(v, 2) }}</td></tr></tbody>
+        </table>
+      </template>
+    </ChartCard>
+
+    <ChartCard title="Режими потужності"
+      sub="Індекс доби = медіана (факт / модель на супутнику при 100 % обладнання) по світлих годинах без аварій. Вертикальні лінії — автоматично знайдені стрибки (усі — у таблиці); світла смуга — виключений перехідний період 13.08–03.09.2025.">
+      <EChart v-if="regimeOption" :option="regimeOption" :height="300" label="Щоденний індекс доступності станції" />
+      <template #table>
+        <table v-if="reg">
+          <thead><tr><th>Стрибок</th><th class="num">До</th><th class="num">Після</th><th class="num">Зміна</th></tr></thead>
+          <tbody><tr v-for="s in reg.steps" :key="s.day"><td>{{ s.day }}</td><td class="num">{{ fmt(s.before, 2) }}</td><td class="num">{{ fmt(s.after, 2) }}</td><td class="num">{{ signed(100 * s.change, 0) }} %</td></tr></tbody>
+        </table>
+      </template>
+    </ChartCard>
+
+    <ChartCard title="Аварійні зупинки"
+      :sub="outageStats ? `Аварійних світлих годин на добу. Усього ${outageStats.total} год за ${outageStats.days} діб: ≈0 МВт при супутниковій GHI ≥ 150 Вт/м². Ці години не входять у метрики точності прогнозу.` : ''">
+      <EChart v-if="outageOption" :option="outageOption" :height="220" label="Аварійні години на добу" />
+    </ChartCard>
+  </div>
+</template>

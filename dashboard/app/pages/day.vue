@@ -1,0 +1,175 @@
+<script setup lang="ts">
+import type { DayData, Meta, MonthFile } from '~/utils/types'
+
+const { tokens } = useTheme()
+const { data: meta } = useJson<Meta>('meta.json')
+const { data: index } = useJson<{ months: string[] }>('days/index.json')
+const route = useRoute()
+const router = useRouter()
+
+const day = ref<string>(String(route.query.d ?? ''))
+const focus = ref('ecmwf_ifs')
+const showOthers = ref(false)
+const showBaselines = ref(false)
+const data = shallowRef<DayData | null>(null)
+const loading = ref(false)
+const missing = ref(false)
+
+const labels = computed(() => Object.fromEntries((meta.value?.models ?? []).map((m) => [m.id, m.label])))
+const label = (id: string) => labels.value[id] ?? id
+const nwpIds = computed(() => (meta.value?.models ?? []).filter((m) => m.kind === 'nwp').map((m) => m.id))
+const bounds = computed(() => {
+  const ms = index.value?.months ?? []
+  if (!ms.length) return { min: '', max: '' }
+  const lastMonth = ms[ms.length - 1]
+  return { min: `${ms[0]}-01`, max: `${lastMonth}-31` }
+})
+
+// за замовчуванням — вчора (остання доба з повним фактом)
+watch(index, (ix) => {
+  if (!day.value && ix?.months.length) {
+    const y = new Date(Date.now() + 10 * 3600_000 - 86_400_000).toISOString().slice(0, 10)
+    day.value = y
+  }
+}, { immediate: true })
+
+watch(day, async (d) => {
+  if (!d) return
+  router.replace({ query: { d } })
+  loading.value = true
+  try {
+    const month = await loadJson<MonthFile>(`days/${d.slice(0, 7)}.json`)
+    data.value = month.days[d] ?? null
+    missing.value = !data.value
+  } catch {
+    data.value = null
+    missing.value = true
+  } finally {
+    loading.value = false
+  }
+}, { immediate: true })
+
+function shift(n: number) {
+  const t = Date.parse(`${day.value}T00:00:00Z`) + n * 86_400_000
+  day.value = new Date(t).toISOString().slice(0, 10)
+}
+
+const hours = Array.from({ length: 24 }, (_, i) => `${String(i + 1).padStart(2, '0')}:00`)
+
+const option = computed(() => {
+  const t = tokens.value
+  const D = data.value
+  if (!D) return null
+  // серії без жодного значення (напр. супутник після 19.11.2026) не показуємо взагалі
+  const f = Object.fromEntries(Object.entries(D.forecasts).filter(([, v]) => v.some((x) => x !== null)))
+  const series: any[] = []
+  if (showOthers.value) {
+    for (const id of nwpIds.value) {
+      if (id === focus.value || !f[id]) continue
+      series.push(line(label(id), f[id], t.muted, { lineStyle: { width: 1, color: t.muted }, z: 1 }))
+    }
+  }
+  if (showBaselines.value) {
+    for (const id of ['persistence', 'climatology']) {
+      if (f[id]) series.push(line(label(id), f[id], t.muted, { lineStyle: { width: 1, color: t.muted, type: 'solid' }, z: 1 }))
+    }
+  }
+  if (f.satellite) series.push(line(label('satellite'), f.satellite, t.s3, { z: 2 }))
+  if (f.ensemble) series.push(line('Ансамбль', f.ensemble, t.s1, { z: 3 }))
+  if (f[focus.value]) series.push(line(label(focus.value), f[focus.value], t.s2, { z: 3 }))
+
+  // аварійні години — смуги статусного кольору (з підписом, не лише кольором)
+  // година i (мітка кінця) займає відрізок від мітки i−1 до мітки i; сусідні години зливаємо
+  const bands: any[] = []
+  let startIdx = -1
+  D.outage.forEach((o, i) => {
+    if (o && startIdx < 0) startIdx = i
+    if (startIdx >= 0 && (!o || i === D.outage.length - 1)) {
+      const end = o ? i : i - 1
+      bands.push([{ xAxis: hours[Math.max(startIdx - 1, 0)], name: 'аварія' }, { xAxis: hours[end] }])
+      startIdx = -1
+    }
+  })
+  series.push(line('Факт SCADA', D.actual, t.text, {
+    z: 4, showSymbol: true, symbolSize: 6,
+    itemStyle: { color: t.text, borderColor: t.surface, borderWidth: 2 },
+    markArea: bands.length ? {
+      silent: true, itemStyle: { color: t.wash },
+      label: { color: t.text2, position: 'insideTop', fontSize: 11 }, data: bands,
+    } : undefined,
+  }))
+  const legend = ['Факт SCADA']
+  if (f.ensemble) legend.push('Ансамбль')
+  if (f[focus.value]) legend.push(label(focus.value))
+  if (f.satellite) legend.push(label('satellite'))
+  return {
+    ...base(t),
+    legend: { ...base(t).legend, data: legend },
+    tooltip: { ...base(t).tooltip, ...axisTooltip(t, (v) => `${day.value}, година до ${v} AEST`) },
+    xAxis: categoryAxis(t, hours, { boundaryGap: false }),
+    yAxis: valueAxis(t, 'МВт', { min: 0 }),
+    series,
+  }
+})
+
+const scores = computed(() => {
+  const s = data.value?.nmae ?? {}
+  return Object.entries(s).filter(([, v]) => v !== null).sort((a, b) => (a[1]! - b[1]!))
+})
+const energy = computed(() => {
+  const D = data.value
+  if (!D) return null
+  const sum = (a: (number | null)[]) => a.reduce<number>((x, y) => x + (y ?? 0), 0)
+  return { actual: sum(D.actual), fc: Object.fromEntries(Object.entries(D.forecasts).map(([k, v]) => [k, sum(v)])) }
+})
+</script>
+
+<template>
+  <div>
+    <div class="filters">
+      <label>Доба (AEST) <input v-model="day" type="date" :min="bounds.min" :max="bounds.max"></label>
+      <button aria-label="Попередня доба" @click="shift(-1)">←</button>
+      <button aria-label="Наступна доба" @click="shift(1)">→</button>
+      <label>Модель
+        <select v-model="focus"><option v-for="id in nwpIds" :key="id" :value="id">{{ label(id) }}</option></select>
+      </label>
+      <button class="ghost" :aria-pressed="showOthers" @click="showOthers = !showOthers">Інші моделі</button>
+      <button class="ghost" :aria-pressed="showBaselines" @click="showBaselines = !showBaselines">Базові прогнози</button>
+    </div>
+
+    <ChartCard :title="`Прогноз D-1 і факт · ${day}`"
+      sub="Година з міткою кінця (01:00 = 00:00–01:00 AEST). Прогноз — запуск 12z UTC за D-2. Бірюзова лінія — модель станції на фактичному супутниковому опроміненні (межа якості моделі, не прогноз).">
+      <p v-if="missing && !loading" class="muted">Для цієї доби немає даних.</p>
+      <EChart v-if="option" :option="option" :height="380" :label="`Прогнози і факт за ${day}`" :style="{ opacity: loading ? 0.5 : 1 }" />
+      <template #table>
+        <table v-if="data">
+          <thead><tr><th>Година</th><th class="num">Факт</th><th class="num">QC</th>
+            <th v-for="(v, id) in data.forecasts" :key="id" class="num">{{ label(String(id)) }}</th></tr></thead>
+          <tbody>
+            <tr v-for="(h, i) in hours" :key="h">
+              <td>{{ h }}</td><td class="num">{{ fmt(data.actual[i], 2) }}</td>
+              <td class="num">{{ data.outage[i] ? 'аварія' : data.qc_ok[i] ? '✓' : '—' }}</td>
+              <td v-for="(v, id) in data.forecasts" :key="id" class="num">{{ fmt(v[i], 2) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
+    </ChartCard>
+
+    <section v-if="data" class="card">
+      <h2>Похибка за добу</h2>
+      <p class="sub muted small">nMAE по світлих годинах без аварій, % від доступної потужності ({{ fmt(data.capacity_mw, 1) }} МВт); енергія — сума за добу.</p>
+      <table>
+        <thead><tr><th>Прогноз</th><th class="num">nMAE, %</th><th class="num">Енергія, МВт·год</th><th class="num">Відхилення від факту</th></tr></thead>
+        <tbody>
+          <tr><td><b>Факт SCADA</b></td><td class="num">—</td><td class="num">{{ fmt(energy?.actual, 1) }}</td><td class="num">—</td></tr>
+          <tr v-for="[id, v] in scores" :key="id">
+            <td>{{ label(id) }}</td><td class="num">{{ fmt(v, 1) }}</td>
+            <td class="num">{{ fmt(energy?.fc[id], 1) }}</td>
+            <td class="num">{{ energy && energy.actual ? signed((100 * ((energy.fc[id] ?? 0) - energy.actual)) / energy.actual, 0) + ' %' : '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+</template>
