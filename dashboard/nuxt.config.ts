@@ -1,5 +1,6 @@
-// Статичний дашборд (SPA): `npm run generate` → .output/public → Cloudflare Pages.
+// Статичний дашборд (SPA): `npm run generate` → .output/public → статичний хостинг.
 // Дані — JSON з public/data, які пише `uv run pvfb export`.
+// Підкаталог (GitHub Pages: /SolarPrediction/) — змінною NUXT_APP_BASE_URL під час збирання.
 export default defineNuxtConfig({
   compatibilityDate: '2026-12-01',
   ssr: false,

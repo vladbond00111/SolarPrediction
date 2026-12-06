@@ -1,0 +1,61 @@
+# Дашборд на GitHub Pages: https://<owner>.github.io/<repo>/ (зараз — /SolarPrediction/).
+# Перезбирається після кожного збору даних (hourly, daily) і після змін у dashboard/.
+# Коміти бота, зроблені з GITHUB_TOKEN, push-workflow не запускають — тому workflow_run.
+# Одноразово: Settings → Pages → Build and deployment → Source: GitHub Actions.
+name: pages
+
+on:
+  workflow_run:
+    workflows: [hourly, daily]
+    types: [completed]
+    branches: [main]
+  push:
+    branches: [main]
+    paths: ["dashboard/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true   # важлива лише найсвіжіша версія даних
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main   # для workflow_run — найсвіжіший коміт з даними бота
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      - name: Build static site under /<repo>/
+        run: npm run generate
+        env:
+          NUXT_APP_BASE_URL: /${{ github.event.repository.name }}/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: dashboard/.output/public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
