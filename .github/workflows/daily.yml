@@ -45,6 +45,9 @@ jobs:
         run: |
           if [ -z "$CDSAPI_KEY" ]; then echo "CDSAPI_KEY not set, skipping CAMS"; exit 0; fi
           uv run pvfb cams
+      - name: ERA5 — температура й вітер за 10 діб (модель станції на CAMS; затримка джерела ~2–5 діб)
+        if: ${{ !cancelled() }}
+        run: uv run pvfb reanalysis --start "$(date -u -d '10 days ago' +%F)"
       - name: Export dashboard JSON (метрики, доби, режими)
         if: ${{ !cancelled() }}
         run: uv run pvfb export

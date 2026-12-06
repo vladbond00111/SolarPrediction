@@ -9,6 +9,8 @@ const fresh = computed(() => {
     ['SCADA AEMO (5 хв)', show(f.scada)],
     ['Останній запуск NWP', show(f.nwp_run)],
     ['Супутник (Open-Meteo)', show(f.satellite)],
+    ['Супутник (CAMS, затримка 1–2 доби)', show(f.cams)],
+    ['Температура й вітер (ERA5)', show(f.reanalysis)],
     ['BoM (Canberra Airport, Tuggeranong)', show(f.bom)],
   ]
 })
@@ -65,8 +67,11 @@ const fresh = computed(() => {
       <table>
         <tbody><tr v-for="[k, v] in fresh" :key="k"><td>{{ k }}</td><td class="num">{{ v }}</td></tr></tbody>
       </table>
-      <p class="muted small" style="margin-top:8px">Збір — GitHub Actions: щогодини SCADA та BoM, щодня об 11:00 AEST — прогнози на завтра.
-        Супутникове опромінення Open-Meteo недоступне з 20.11.2026 (збій джерела JAXA); заміна — CAMS.</p>
+      <p class="muted small" style="margin-top:8px">Збір — GitHub Actions: щогодини SCADA та BoM; щодня о 07:00 і 11:00 AEST —
+        прогнози, CAMS і ERA5.
+        Супутникове опромінення — Open-Meteo (JAXA), а де його немає — CAMS (Copernicus): після 19.11.2026
+        (збій JAXA) і на світанку/ввечері. Обидва — оцінки з Himawari-9, не наземні вимірювання; у ясну погоду
+        розходяться на ~4 %, у хмарну — на 20–35 %.</p>
     </section>
   </div>
 </template>

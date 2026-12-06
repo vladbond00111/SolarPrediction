@@ -30,7 +30,7 @@ import pandas as pd
 from pvfb import config, storage
 from pvfb.eval import backtest, decompose, outages, panel, qc
 from pvfb.model import pvmodel, regimes
-from pvfb.sources import aemo, bom, meter, openmeteo, satellite
+from pvfb.sources import aemo, bom, cams, meter, openmeteo, reanalysis, satellite
 
 log = logging.getLogger(__name__)
 
@@ -175,6 +175,8 @@ def meta(st: config.Station, p: pvmodel.PlantParams) -> dict:
             "scada": last(aemo.SOURCE),
             "nwp_run": last(openmeteo.SOURCE, "run"),
             "satellite": last(satellite.SOURCE),
+            "cams": last(cams.SOURCE),
+            "reanalysis": last(reanalysis.SOURCE),
             "meter": last(meter.SOURCE),
             "bom": last(bom.SOURCE),
         },
