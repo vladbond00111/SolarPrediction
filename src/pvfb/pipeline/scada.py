@@ -1,4 +1,7 @@
-"""Збір SCADA: живий (Current), щоденне латання дірок (Archive) і backfill (MMSDM)."""
+"""Збір SCADA: живий (Current), щоденне латання дірок (Archive) і backfill (MMSDM).
+
+Тут же комерційний облік AEMO (`meter`): щодня з Current, історія — з місячного Archive.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 
 from pvfb import config, storage
-from pvfb.sources import aemo
+from pvfb.sources import aemo, meter
 
 log = logging.getLogger(__name__)
 
@@ -81,3 +84,41 @@ def coverage(station_id: str = "royalla") -> pd.DataFrame:
         return pd.DataFrame(columns=["day", "n"])
     day = (df["time"] - pd.Timedelta("1ns")).dt.tz_convert(config.MARKET_TZ).dt.date
     return df.groupby(day).size().rename("n").rename_axis("day").reset_index()
+
+
+# --- комерційний облік (Next Day Actual Gen) -------------------------------------------
+
+
+def _save_meter(df: pd.DataFrame, station: config.Station) -> int:
+    df = df[df["duid"] == station.duid][["time", "mw"]]
+    return storage.upsert(df, meter.SOURCE, station.id)
+
+
+def collect_meter(station_id: str = "royalla") -> int:
+    """Нові торгові доби з Current (від останньої збереженої; її перечитуємо — ідемпотентно)."""
+    st = config.get_station(station_id)
+    last = storage.last_time(meter.SOURCE, st.id)
+    # торгова доба починається о 04:00 AEST: мітка 04:00 — останній інтервал попередньої
+    since = (
+        (last - timedelta(hours=4, minutes=5)).astimezone(config.MARKET_TZ).date() if last else None
+    )
+    with aemo.client() as http:
+        df = meter.fetch_current(http, [st.duid], since=since)
+    added = _save_meter(df, st)
+    log.info("meter %s: since=%s fetched=%d added=%d", st.id, since, len(df), added)
+    return added
+
+
+def backfill_meter(station_id: str = "royalla", start: date = meter.ARCHIVE_SINCE) -> int:
+    """Історія обліку: місячні архіви від `start`, далі все, що є в Current."""
+    st = config.get_station(station_id)
+    today = datetime.now(config.MARKET_TZ).date()
+    added = 0
+    with aemo.client(timeout=300) as http:
+        for y, m in aemo.mmsdm_months(start, today):
+            n = _save_meter(meter.fetch_archive_month(http, y, m, [st.duid]), st)
+            log.info("meter archive %d-%02d: added=%d", y, m, n)
+            added += n
+        added += _save_meter(meter.fetch_current(http, [st.duid]), st)
+    log.info("meter backfill %s: added=%d", st.id, added)
+    return added

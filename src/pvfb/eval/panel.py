@@ -1,4 +1,4 @@
-"""Годинна «панель» для аналізу: факт + QC + супутник + реаналіз + ясне небо.
+"""Годинна «панель» для аналізу: факт + QC + облік + супутник + реаналіз + ясне небо.
 
 Будується на льоту з Parquet (секунди), нічого не зберігає.
 """
@@ -10,14 +10,14 @@ import pandas as pd
 from pvfb import config, storage
 from pvfb.eval import qc
 from pvfb.model import pvmodel
-from pvfb.sources import aemo, cams, reanalysis, satellite
+from pvfb.sources import aemo, cams, meter, reanalysis, satellite
 
 
 def build(station_id: str = "royalla", params: pvmodel.PlantParams | None = None) -> pd.DataFrame:
     st = config.get_station(station_id)
     p = params or pvmodel.PlantParams.from_station(st)
     scada = storage.read(aemo.SOURCE, st.id)
-    h = qc.hourly(qc.flag_5min(scada, p), st)
+    h = qc.hourly(qc.flag_5min(scada, p, storage.read(meter.SOURCE, st.id)), st)
 
     times = pd.DatetimeIndex(h["time"])
     # година «світла», якщо Сонце над горизонтом на початку або в кінці інтервалу

@@ -34,6 +34,9 @@ jobs:
       - name: NWP — запуск 12z за вчора (D-1 на завтра, оновлення на сьогодні)
         if: ${{ !cancelled() }}
         run: uv run pvfb nwp-d1
+      - name: Облік AEMO (Next Day Actual Gen) — нові доби
+        if: ${{ !cancelled() }}
+        run: uv run pvfb meter
       - name: CAMS — останні 5 діб (лише якщо задано секрет CDSAPI_KEY)
         if: ${{ !cancelled() }}
         env:

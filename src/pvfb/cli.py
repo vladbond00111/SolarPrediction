@@ -24,6 +24,8 @@ def main(argv: list[str] | None = None) -> None:
     bf.add_argument("--start", type=date.fromisoformat, default=date(2024, 1, 1))
     bf.add_argument("--end", type=date.fromisoformat, default=None)
     sub.add_parser("scada-coverage", help="дні з неповними даними")
+    mt = sub.add_parser("meter", help="облік AEMO (Next Day Actual Gen): нові доби з Current")
+    mt.add_argument("--backfill", action="store_true", help="історія з Archive (з 10.2025)")
     sat = sub.add_parser("sat-backfill", help="історія Open-Meteo Satellite")
     sat.add_argument("--start", type=date.fromisoformat, default=date(2024, 1, 1))
     ra = sub.add_parser("reanalysis", help="температура й вітер ERA5 (Open-Meteo Historical)")
@@ -56,6 +58,8 @@ def main(argv: list[str] | None = None) -> None:
         scada.patch_recent(args.station, args.days)
     elif args.cmd == "scada-backfill":
         scada.backfill(args.station, args.start, args.end)
+    elif args.cmd == "meter":
+        (scada.backfill_meter if args.backfill else scada.collect_meter)(args.station)
     elif args.cmd == "sat-backfill":
         weather.backfill_satellite(args.station, args.start)
     elif args.cmd == "reanalysis":

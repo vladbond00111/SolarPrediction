@@ -10,6 +10,7 @@
 - metrics.json   — рейтинг моделей, добова енергія, «модель × місяць», «година × місяць»,
                    D-1 проти ранкового оновлення;
 - regimes.json   — щоденний індекс доступності, аварійні години, знайдені стрибки;
+- outages.json   — події зупинок (5 хв, з підтвердженням обліком AEMO) і підсумок за режимами;
 - days/YYYY-MM.json — для кожної доби: факт, QC, прогнози всіх моделей і оновлення, похибки.
 
 Ранкове оновлення в JSON має значення лише для годин після його видачі (07:00 AEST).
@@ -27,9 +28,9 @@ import numpy as np
 import pandas as pd
 
 from pvfb import config, storage
-from pvfb.eval import backtest, panel
+from pvfb.eval import backtest, outages, panel, qc
 from pvfb.model import pvmodel, regimes
-from pvfb.sources import aemo, bom, openmeteo, satellite
+from pvfb.sources import aemo, bom, meter, openmeteo, satellite
 
 log = logging.getLogger(__name__)
 
@@ -37,7 +38,7 @@ OUT_DIR = config.ROOT / "dashboard" / "public" / "data"
 AEST_SHIFT = pd.Timedelta(hours=10)
 TEST_START = date(2026, 4, 3)
 BASELINE_LABELS = {
-    "ensemble": "Ансамбль (середнє 7 моделей)",
+    "ensemble": "Ансамбль (середнє 7 моделей)",  # або 6, якщо запуску однієї немає
     "persistence": "Persistence (факт D-2)",
     "climatology": "Кліматологія 30 діб",
     "satellite": "Модель на супутнику (не прогноз)",
@@ -95,7 +96,10 @@ def _write(name: str, obj, out_dir: Path) -> None:
     path = out_dir / name
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    tmp.write_text(
+        json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+        encoding="utf-8",
+    )
     tmp.replace(path)
 
 
@@ -171,6 +175,7 @@ def meta(st: config.Station, p: pvmodel.PlantParams) -> dict:
             "scada": last(aemo.SOURCE),
             "nwp_run": last(openmeteo.SOURCE, "run"),
             "satellite": last(satellite.SOURCE),
+            "meter": last(meter.SOURCE),
             "bom": last(bom.SOURCE),
         },
         "attribution": ATTRIBUTION,
@@ -415,8 +420,53 @@ def _nmae(series: dict[str, list], obs: np.ndarray, ok: np.ndarray, cap: float) 
     return out
 
 
+def _hhmm(ts: pd.Timestamp) -> str:
+    """Час AEST «ГГ:ХХ»; кінець доби — «24:00»."""
+    local = ts.tz_convert(config.MARKET_TZ)
+    return "24:00" if (local.hour, local.minute) == (0, 0) else local.strftime("%H:%M")
+
+
+def outages_json(ev: pd.DataFrame, h: pd.DataFrame, flagged: pd.DataFrame) -> dict:
+    summ = outages.summary(ev, h)
+    return {
+        "min_minutes": outages.MIN_INTERVALS * 5,
+        "meter_since": meter.ARCHIVE_SINCE.isoformat(),
+        "telemetry_intervals": int(flagged["telemetry"].sum()),
+        "summary": [
+            {
+                "regime": k,
+                "n": int(r.n),
+                "days": int(r.days) if not pd.isna(r.days) else None,
+                "per_day": _num(r.per_day, 3),
+                "median_min": _num(r.median_min, 0),
+                "n_55_65": int(r.n_55_65),
+                "checked": int(r.checked),
+                "meter_zero": int(r.meter_zero),
+            }
+            for k, r in summ.iterrows()
+        ],
+        "events": [
+            {
+                "day": r.day.isoformat(),
+                "start": r.start_local,
+                "end": _hhmm(r.end),
+                "minutes": int(r.minutes),
+                "hour": int(r.hour),
+                "regime": r.regime,
+                "metered": r.metered if isinstance(r.metered, str) else None,
+                "pre_mw": _num(r.pre_mw, 2),
+                "post_mw": _num(r.post_mw, 2),
+            }
+            for r in ev.itertuples(index=False)
+        ],
+    }
+
+
 def day_files(
-    ev: pd.DataFrame, h: pd.DataFrame, upd: pd.DataFrame | None = None
+    ev: pd.DataFrame,
+    h: pd.DataFrame,
+    upd: pd.DataFrame | None = None,
+    stops: pd.DataFrame | None = None,
 ) -> dict[str, dict]:
     """days/YYYY-MM.json: по добі — 24 значення на години 01…24 (кінець години, AEST).
 
@@ -431,6 +481,17 @@ def day_files(
         u = _by_hour(upd[backtest.after_update_issue(upd)])
         upd_by_day = dict(tuple(u.groupby("day")))
     first_upd_hour = config.UPDATE_ISSUE_LOCAL.hour + 1  # перша година, що починається о 07:00
+    stops_by_day: dict = {}
+    if stops is not None and not stops.empty:
+        for r in stops.itertuples(index=False):
+            stops_by_day.setdefault(r.day, []).append(
+                {
+                    "start": r.start_local,
+                    "end": _hhmm(r.end),
+                    "minutes": int(r.minutes),
+                    "metered": r.metered if isinstance(r.metered, str) else None,
+                }
+            )
 
     actual = {d: g.set_index("hour") for d, g in hrs.groupby("market_day")}
     out: dict[str, dict] = {}
@@ -482,6 +543,7 @@ def day_files(
             "forecasts_update": updates,
             "nmae": scores,
             "nmae_after_update": after,
+            "stops": stops_by_day.get(d, []),
         }
     return out
 
@@ -504,6 +566,8 @@ def export_all(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
     st = config.get_station(station_id)
     p = pvmodel.PlantParams.from_station(st)
     h = panel.build(station_id, p)
+    flagged = qc.flag_5min(storage.read(aemo.SOURCE, st.id), p, storage.read(meter.SOURCE, st.id))
+    stops = outages.events(flagged, h, st)
     fc = backtest.nwp_forecasts(station_id, "d1")
     upd = backtest.nwp_forecasts(station_id, "update")
     ev = backtest.evaluation_frame(h, station_id, fc)
@@ -514,7 +578,8 @@ def export_all(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
     _write("live.json", live(st, fc, upd), out_dir)
     _write("metrics.json", metrics(ev, end, cmp), out_dir)
     _write("regimes.json", regimes_json(h, st, p), out_dir)
-    months = day_files(ev, h, upd)
+    _write("outages.json", outages_json(stops, h, flagged), out_dir)
+    months = day_files(ev, h, upd, stops)
     for month, obj in months.items():
         _write(f"days/{month}.json", obj, out_dir)
     _write("days/index.json", {"months": sorted(months)}, out_dir)

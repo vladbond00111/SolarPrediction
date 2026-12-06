@@ -26,6 +26,9 @@ from pvfb.sources import openmeteo
 
 BASELINES = ("persistence", "climatology", "satellite")
 MAIN_MODELS = [m.id for m in config.MODELS.values() if not m.optional]  # члени ансамблю
+# Open-Meteo зрідка не має запуску однієї з моделей (≈ 1 з 25 діб) — тоді середнє решти.
+# На рейтинг це не впливає: метрики рахуємо на годинах, де є всі моделі.
+ENSEMBLE_MAX_MISSING = 1
 
 
 def _availability(st: config.Station, days: pd.Series) -> pd.Series:
@@ -136,19 +139,21 @@ def baselines(panel: pd.DataFrame, station_id: str = "royalla") -> pd.DataFrame:
     return pd.concat(out, ignore_index=True)[["model", "day", "time", "fc"]]
 
 
-def ensemble(fc: pd.DataFrame, members: list[str]) -> pd.DataFrame:
-    """Середнє моделей; година враховується, лише якщо є всі учасники."""
+def ensemble(fc: pd.DataFrame, members: list[str], max_missing: int = 0) -> pd.DataFrame:
+    """Середнє моделей; година враховується, якщо бракує не більше `max_missing` учасників."""
     m = fc[fc["model"].isin(members)].pivot_table(
         index=["day", "time"], columns="model", values="fc"
     )
-    m = m.dropna()
+    m = m.reindex(columns=members)
+    m = m[m.notna().sum(axis=1) >= len(members) - max_missing]
     return m.mean(axis=1).rename("fc").reset_index().assign(model="ensemble")
 
 
 def nwp_forecasts(station_id: str = "royalla", horizon: str = "d1") -> pd.DataFrame:
     """Усі моделі NWP + ансамбль основних для правила `horizon`: model, day, time, fc."""
     fc = nwp_power(station_id, horizon)
-    return pd.concat([fc, ensemble(fc, MAIN_MODELS)], ignore_index=True)
+    ens = ensemble(fc, MAIN_MODELS, ENSEMBLE_MAX_MISSING)
+    return pd.concat([fc, ens], ignore_index=True)
 
 
 def after_update_issue(fc: pd.DataFrame) -> pd.Series:

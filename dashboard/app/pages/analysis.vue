@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import type { Tokens } from '~/composables/useTheme'
-import type { Metrics, Regimes } from '~/utils/types'
+import type { Metrics, Outages, Regimes } from '~/utils/types'
 
 const { tokens, theme } = useTheme()
 const { data: metrics } = useJson<Metrics>('metrics.json')
 const { data: reg } = useJson<Regimes>('regimes.json')
+const { data: out } = useJson<Outages>('outages.json')
 
 // Послідовна шкала одного відтінку (синій): світла — «більше = темніше», темна — «більше = яскравіше»
 const SEQ = {
@@ -200,6 +201,45 @@ const outageOption = computed(() => {
     }],
   }
 })
+// зупинки: тривалість і година початку; режим B — акцент, решта — сірий контекст
+const outB = computed(() => out.value?.summary.find((r) => r.regime === 'B') ?? null)
+const DUR_MAX = 120
+const durBins = Array.from({ length: (DUR_MAX - 15) / 5 + 1 }, (_, i) => 15 + 5 * i)
+const durLabels = [...durBins.map(String), `> ${DUR_MAX}`]
+const hourBins = Array.from({ length: 13 }, (_, i) => 5 + i) // 05…17
+function binCounts(key: (e: Outages['events'][number]) => number, n: number) {
+  const b = Array(n).fill(0), o = Array(n).fill(0)
+  for (const e of out.value?.events ?? []) {
+    const k = key(e)
+    if (k < 0 || k >= n) continue
+    ;(e.regime === 'B' ? b : o)[k]++
+  }
+  return { b, o }
+}
+const durCounts = computed(() => binCounts((e) => (e.minutes > DUR_MAX ? durBins.length : (e.minutes - 15) / 5), durLabels.length))
+const hourCounts = computed(() => binCounts((e) => e.hour - hourBins[0]!, hourBins.length))
+function histOption(labels: string[], c: { b: number[]; o: number[] }, xName: string, header: (v: string) => string) {
+  const t = tokens.value
+  const peak = Math.max(...c.b)
+  return {
+    ...base(t),
+    legend: { ...base(t).legend, icon: 'roundRect', itemHeight: 10, itemWidth: 10 },
+    grid: { left: 8, right: 16, top: 40, bottom: 24, containLabel: true },
+    tooltip: { ...base(t).tooltip, ...axisTooltip(t, (v) => header(String(v)), 'зуп.', 0) },
+    xAxis: categoryAxis(t, labels, { name: xName, nameLocation: 'middle', nameGap: 28, nameTextStyle: { color: t.text2 } }),
+    yAxis: valueAxis(t, '', { minInterval: 1 }),
+    series: [
+      { type: 'bar', name: 'Режим B', stack: 'n', data: c.b, barMaxWidth: 18, itemStyle: { color: t.s1 },
+        label: { show: true, position: 'top', color: t.text, formatter: (p: any) => (p.value === peak ? String(p.value) : '') } },
+      { type: 'bar', name: 'Режим A і перехідний період', stack: 'n', data: c.o, barMaxWidth: 18, itemStyle: { color: t.muted, borderRadius: [3, 3, 0, 0] } },
+    ],
+  }
+}
+const durOption = computed(() => out.value ? histOption(durLabels, durCounts.value, 'тривалість, хв', (v) => `Тривалість ${v} хв`) : null)
+const hourOption = computed(() => out.value
+  ? histOption(hourBins.map((h) => `${String(h).padStart(2, '0')}:00`), hourCounts.value, 'початок, AEST', (v) => `Початок ${v}–${v.slice(0, 2)}:59`)
+  : null)
+
 const outageStats = computed(() => {
   const R = reg.value
   if (!R) return null
@@ -308,5 +348,33 @@ const outageStats = computed(() => {
       :sub="outageStats ? `Аварійних світлих годин на добу. Усього ${outageStats.total} год за ${outageStats.days} діб: ≈0 МВт при супутниковій GHI ≥ 150 Вт/м². Ці години не входять у метрики точності прогнозу.` : ''">
       <EChart v-if="outageOption" :option="outageOption" :height="220" label="Аварійні години на добу" />
     </ChartCard>
+
+    <div v-if="out && outB" class="grid two">
+      <ChartCard title="Зупинки тривають рівно годину"
+        :sub="`Зупинки ≥ ${out.min_minutes} хв. У режимі B — ${outB.n} (~${fmt(outB.per_day, 2)} на добу), з них ${outB.n_55_65} тривають 55–65 хв, медіана ${fmt(outB.median_min, 0)} хв. Облік AEMO (з ${out.meter_since.slice(0, 7)}) перевірив ${outB.checked}: у всіх лічильник теж показує нуль, тобто станція справді стояла.`">
+        <EChart v-if="durOption" :option="durOption" :height="300" label="Гістограма тривалості зупинок" />
+        <template #table>
+          <table>
+            <thead><tr><th>Тривалість, хв</th><th class="num">Режим B</th><th class="num">Режим A і перехід</th></tr></thead>
+            <tbody><tr v-for="(l, i) in durLabels" :key="l"><td>{{ l }}</td><td class="num">{{ durCounts.b[i] }}</td><td class="num">{{ durCounts.o[i] }}</td></tr></tbody>
+          </table>
+        </template>
+      </ChartCard>
+      <ChartCard title="Коли починаються зупинки"
+        sub="Година початку зупинки (AEST). Зупинки трапляються протягом усього світлового дня й у будь-який день тижня — це не планові роботи, а автоматика: схоже на захист із фіксованою затримкою повторного вмикання 60 хв.">
+        <EChart v-if="hourOption" :option="hourOption" :height="300" label="Розподіл зупинок за годиною початку" />
+        <template #table>
+          <table>
+            <thead><tr><th>Доба</th><th>Початок</th><th>Кінець</th><th class="num">Хв</th><th>Режим</th><th>Облік</th></tr></thead>
+            <tbody>
+              <tr v-for="e in [...out.events].reverse()" :key="e.day + e.start">
+                <td>{{ e.day }}</td><td>{{ e.start }}</td><td>{{ e.end }}</td><td class="num">{{ e.minutes }}</td><td>{{ e.regime }}</td>
+                <td>{{ e.metered === 'zero' ? 'нуль' : 'ще немає' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+      </ChartCard>
+    </div>
   </div>
 </template>

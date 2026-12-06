@@ -92,7 +92,7 @@ const option = computed(() => {
     if (o && startIdx < 0) startIdx = i
     if (startIdx >= 0 && (!o || i === D.outage.length - 1)) {
       const end = o ? i : i - 1
-      bands.push([{ xAxis: hours[Math.max(startIdx - 1, 0)], name: 'аварія' }, { xAxis: hours[end] }])
+      bands.push([{ xAxis: hours[Math.max(startIdx - 1, 0)], name: 'зупинка' }, { xAxis: hours[end] }])
       startIdx = -1
     }
   })
@@ -153,6 +153,10 @@ const energy = computed(() => {
       sub="Година з міткою кінця (01:00 = 00:00–01:00 AEST). Прогноз D-1 — запуск 12z UTC за D-2; ранкове оновлення — запуск 12z UTC за D-1, видане о 07:00 AEST, тож починається з години 07:00–08:00. Сірий пунктир — модель станції на фактичному супутниковому опроміненні (межа якості моделі, не прогноз).">
       <p v-if="missing && !loading" class="muted">Для цієї доби немає даних.</p>
       <EChart v-if="option" :option="option" :height="380" :label="`Прогнози і факт за ${day}`" :style="{ opacity: loading ? 0.5 : 1 }" />
+      <p v-if="data?.stops?.length" class="small muted">
+        Зупинки станції (5-хв SCADA):
+        <span v-for="(s, i) in data.stops" :key="s.start">{{ i ? '; ' : '' }}<b>{{ s.start }}–{{ s.end }}</b> ({{ s.minutes }} хв, облік AEMO: {{ s.metered === 'zero' ? 'теж нуль' : 'ще не опубліковано' }})</span>.
+      </p>
       <template #table>
         <table v-if="data">
           <thead><tr><th>Година</th><th class="num">Факт</th><th class="num">QC</th>

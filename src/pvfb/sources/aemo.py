@@ -105,19 +105,19 @@ def to_scada_frame(raw: pd.DataFrame, duids: Iterable[str]) -> pd.DataFrame:
     return out.sort_values(["duid", "time"]).reset_index(drop=True)
 
 
-def _zip_lines(data: bytes) -> Iterator[bytes]:
+def zip_lines(data: bytes) -> Iterator[bytes]:
     """Рядки з усіх CSV у zip; вкладені zip (денний архів) розкриваються рекурсивно."""
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         for name in zf.namelist():
             if name.lower().endswith(".zip"):
-                yield from _zip_lines(zf.read(name))
+                yield from zip_lines(zf.read(name))
             elif name.lower().endswith(".csv"):
                 with zf.open(name) as f:
                     yield from f
 
 
 def _zip_file_lines(path: Path) -> Iterator[bytes]:
-    """Як `_zip_lines`, але потоково з файлу (місячний MMSDM розпаковується в ~400 МБ CSV)."""
+    """Як `zip_lines`, але потоково з файлу (місячний MMSDM розпаковується в ~400 МБ CSV)."""
     with zipfile.ZipFile(path) as zf:
         for name in zf.namelist():
             if name.lower().endswith(".csv"):
@@ -127,7 +127,7 @@ def _zip_file_lines(path: Path) -> Iterator[bytes]:
 
 def parse_scada_zip(data: bytes, duids: Iterable[str]) -> pd.DataFrame:
     duids = list(duids)
-    raw = read_mms_table(_zip_lines(data), contains=[d.encode() for d in duids])
+    raw = read_mms_table(zip_lines(data), contains=[d.encode() for d in duids])
     return to_scada_frame(raw, duids)
 
 

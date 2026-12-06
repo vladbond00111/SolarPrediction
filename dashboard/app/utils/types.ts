@@ -70,5 +70,16 @@ export interface DayData {
   forecasts_update?: Record<string, (number | null)[]>
   nmae: Record<string, number | null>
   nmae_after_update?: Record<string, { d1: number; update: number }>
+  stops?: Stop[]
+}
+export interface Stop { start: string; end: string; minutes: number; metered: 'zero' | null }
+export interface OutageEvent extends Stop { day: string; hour: number; regime: string | null; pre_mw: number | null; post_mw: number | null }
+export interface OutageSummary { regime: string; n: number; days: number | null; per_day: number | null; median_min: number | null; n_55_65: number; checked: number; meter_zero: number }
+export interface Outages {
+  min_minutes: number
+  meter_since: string
+  telemetry_intervals: number
+  summary: OutageSummary[]
+  events: OutageEvent[]
 }
 export interface MonthFile { days: Record<string, DayData> }

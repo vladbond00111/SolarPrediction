@@ -42,6 +42,7 @@ def test_outage_needs_bright_sky_confirmation():
     h = pd.DataFrame(
         {
             "outage_candidate": [True, True, True, True],
+            "telemetry": False,
             "stuck": False,
             "incomplete": False,
             "excluded": False,
@@ -66,6 +67,8 @@ def test_score_and_ensemble():
     )
     ens = backtest.ensemble(fc, ["a", "b"])
     assert len(ens) == 3 and (ens["fc"] == 8.0).all()  # година без «b» не входить
+    loose = backtest.ensemble(fc, ["a", "b"], max_missing=1)
+    assert len(loose) == 4 and loose["fc"].iloc[-1] == 10.0  # без «b» — середнє решти
 
     df = ens.assign(mw=[7.0, 9.0, 8.0], cap=10.0)
     s = backtest.score(df).loc["ensemble"]
