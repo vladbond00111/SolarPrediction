@@ -182,10 +182,28 @@ const historyOption = computed(() => {
   }
 })
 
+// «Режими потужності» й «Аварійні зупинки» — одна часова лінія: однаковий діапазон осі X
+// (усі доби з даними, а не лише доби з аваріями) і фіксоване ліве поле, щоб дати збігалися по вертикалі.
+const DAY_MS = 86_400_000
+const timeline = computed(() => {
+  const R = reg.value
+  if (!R) return null
+  const ts = [R.index.t, R.outage_hours.t].filter((a) => a.length > 0)
+  if (!ts.length) return null
+  const first = Math.min(...ts.map((a) => a[0]!))
+  const last = Math.max(...ts.map((a) => a[a.length - 1]!))
+  return {
+    min: Math.floor(first / DAY_MS) * DAY_MS,
+    max: Math.floor(last / DAY_MS) * DAY_MS + DAY_MS,
+    grid: { left: 44, right: 16, top: 32, bottom: 28, containLabel: false },
+  }
+})
+
 const regimeOption = computed(() => {
   const t = tokens.value
   const R = reg.value
-  if (!R) return null
+  const L = timeline.value
+  if (!R || !L) return null
   const day = (iso: string) => Date.parse(`${iso}T00:00:00Z`)
   const bands = R.regimes.map((r) => [
     { name: r.exclude ? '' : `режим ${r.name}${r.availability ? ` · ${Math.round(r.availability * 100)} %` : ''}`, xAxis: day(r.start),
@@ -200,7 +218,8 @@ const regimeOption = computed(() => {
       ...base(t).tooltip, trigger: 'item',
       formatter: (p: any) => `<b>${fmt(p.value[1], 2)}</b> <span style="color:${t.text2}">індекс доступності · ${isoDay(p.value[0])}</span>`,
     },
-    xAxis: timeAxis(t),
+    grid: L.grid,
+    xAxis: timeAxis(t, { min: L.min, max: L.max }),
     yAxis: valueAxis(t, '', { min: 0, max: 1.3 }),
     series: [{
       type: 'scatter', name: 'Індекс доби', symbolSize: 5,
@@ -223,7 +242,8 @@ const regimeOption = computed(() => {
 const outageOption = computed(() => {
   const t = tokens.value
   const R = reg.value
-  if (!R) return null
+  const L = timeline.value
+  if (!R || !L) return null
   return {
     ...base(t),
     ...single(t),
@@ -231,7 +251,8 @@ const outageOption = computed(() => {
       ...base(t).tooltip, trigger: 'item',
       formatter: (p: any) => `<b>${p.value[1]} год</b> <span style="color:${t.text2}">аварійних світлих годин · ${isoDay(p.value[0])}</span>`,
     },
-    xAxis: timeAxis(t),
+    grid: L.grid,
+    xAxis: timeAxis(t, { min: L.min, max: L.max }),
     yAxis: valueAxis(t, '', { min: 0, minInterval: 1 }),
     series: [{
       type: 'bar', name: 'Аварійні години', barMaxWidth: 3,
