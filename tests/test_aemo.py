@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pandas as pd
+import pytest
 
 from pvfb.sources import aemo
 
@@ -76,3 +77,38 @@ def test_list_current_parses_listing():
         datetime(2026, 12, 5, 22, 15, tzinfo=UTC),
     ]
     assert files[0][1].startswith("https://nemweb.com.au/Reports/CURRENT/Dispatch_SCADA/")
+
+
+def current_client(files: dict[str, httpx.Response]) -> httpx.Client:
+    """NEMWeb Current із заданими відповідями: мітка часу AEST → відповідь на файл."""
+    names = {f"PUBLIC_DISPATCHSCADA_{ts}_0000000000000001.zip": r for ts, r in files.items()}
+    listing = "".join(f'<A HREF="/Reports/CURRENT/Dispatch_SCADA/{n}">x</A>' for n in names)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        name = req.url.path.rsplit("/", 1)[-1]
+        return names[name] if name else httpx.Response(200, text=listing)
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_fetch_current_skips_broken_files(caplog):
+    files = {
+        "202612060805": httpx.Response(404),
+        "202612060810": httpx.Response(200, content=b"not a zip"),
+        "202612060815": httpx.Response(200, content=make_zip({"a.CSV": CSV_NEW})),
+    }
+    with current_client(files) as http:
+        df = aemo.fetch_current(http, ["ROYALLA1"])
+    assert df.to_dict("records") == [
+        {"time": pd.Timestamp("2026-12-05 22:15", tz="UTC"), "duid": "ROYALLA1", "mw": 6.549}
+    ]
+    assert "skipped 2 of 3 files" in caplog.text
+
+
+def test_fetch_current_raises_when_all_files_fail():
+    files = {
+        "202612060805": httpx.Response(404),
+        "202612060810": httpx.Response(200, content=b"not a zip"),
+    }
+    with current_client(files) as http, pytest.raises(RuntimeError, match="all 2 files failed"):
+        aemo.fetch_current(http, ["ROYALLA1"])

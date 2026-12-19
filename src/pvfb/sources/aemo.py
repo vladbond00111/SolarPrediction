@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import re
 import zipfile
 from collections.abc import Iterable, Iterator
@@ -25,6 +26,8 @@ import httpx
 import pandas as pd
 
 from pvfb import config
+
+log = logging.getLogger(__name__)
 
 NEMWEB = "https://nemweb.com.au"
 CURRENT_URL = f"{NEMWEB}/Reports/Current/Dispatch_SCADA/"
@@ -151,15 +154,27 @@ def list_current(http: httpx.Client) -> list[tuple[datetime, str]]:
 def fetch_current(
     http: httpx.Client, duids: Iterable[str], since: datetime | None = None
 ) -> pd.DataFrame:
-    """Усі інтервали Current, новіші за `since` (UTC). None → усе, що є (~576 файлів)."""
+    """Усі інтервали Current, новіші за `since` (UTC). None → усе, що є (~576 файлів).
+
+    Збійний файл пропускаємо, щоб не втратити решту: дірку закриє денний Archive
+    (`patch_recent`). RuntimeError — лише коли не вдався жоден файл.
+    """
     duids = list(duids)
+    files = [(ts, url) for ts, url in list_current(http) if since is None or ts > since]
     frames = []
-    for ts, url in list_current(http):
-        if since is not None and ts <= since:
-            continue
-        resp = http.get(url)
-        resp.raise_for_status()
-        frames.append(parse_scada_zip(resp.content, duids))
+    last_error: Exception | None = None
+    for ts, url in files:
+        try:
+            resp = http.get(url)
+            resp.raise_for_status()
+            frames.append(parse_scada_zip(resp.content, duids))
+        except (httpx.HTTPError, zipfile.BadZipFile, ValueError, KeyError) as e:
+            log.warning("scada current %s skipped: %s: %s", ts, type(e).__name__, e)
+            last_error = e
+    if files and not frames:
+        raise RuntimeError(f"scada current: all {len(files)} files failed") from last_error
+    if last_error is not None:
+        log.warning("scada current: skipped %d of %d files", len(files) - len(frames), len(files))
     return _concat(frames)
 
 
