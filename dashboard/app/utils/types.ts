@@ -21,6 +21,7 @@ export interface Live {
   forecasts: Record<string, Series>
   /** ранкові оновлення (лише години після видачі о 07:00 AEST) на вчора й сьогодні */
   forecasts_update: Record<string, Series>
+  /** null — прогнозу ще немає (не надійшов запуск NWP) */
   energy: {
     today_actual: number | null
     actual_until?: number

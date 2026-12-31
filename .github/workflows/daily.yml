@@ -43,7 +43,7 @@ jobs:
           CDSAPI_URL: https://ads.atmosphere.copernicus.eu/api
           CDSAPI_KEY: ${{ secrets.CDSAPI_KEY }}
         run: |
-          if [ -z "$CDSAPI_KEY" ]; then echo "CDSAPI_KEY not set, skipping CAMS"; exit 0; fi
+          if [ -z "$CDSAPI_KEY" ]; then echo "::warning title=CAMS пропущено::Секрет CDSAPI_KEY не задано, супутникові дані не оновлюються"; exit 0; fi
           uv run pvfb cams
       - name: ERA5 — температура й вітер за 10 діб (модель станції на CAMS; затримка джерела ~2–5 діб)
         if: ${{ !cancelled() }}

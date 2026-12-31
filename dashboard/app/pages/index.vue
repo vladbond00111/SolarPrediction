@@ -42,7 +42,7 @@ const tiles = computed(() => {
     {
       label: 'Прогноз D-1 на завтра',
       value: fmt(e.tomorrow_fc.ensemble, 0), unit: 'МВт·год',
-      note: e.tomorrow_fc.ens_lgbm != null ? `ансамбль; з корекцією LightGBM — ${fmt(e.tomorrow_fc.ens_lgbm, 0)}` : 'ансамбль, запуск 12z UTC за D-2',
+      note: e.tomorrow_fc.ensemble == null ? 'ще не всі погодні моделі надійшли' : e.tomorrow_fc.ens_lgbm != null ? `ансамбль; з корекцією LightGBM — ${fmt(e.tomorrow_fc.ens_lgbm, 0)}` : 'ансамбль, запуск 12z UTC за D-2',
     },
     {
       label: `Точність на тесті (${metrics.value ? monthLabel(metrics.value.period.start.slice(0, 7)) : ''} — ${metrics.value ? monthLabel(metrics.value.period.end.slice(0, 7)) : ''})`,

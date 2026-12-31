@@ -95,6 +95,11 @@ def _nums(values, nd: int = 3) -> list:
     return [_num(v, nd) for v in values]
 
 
+def _energy(mw: pd.Series) -> float | None:
+    """Сума годинних МВт (МВт·год); без жодного значення — None, а не 0 (запуску NWP ще немає)."""
+    return _num(mw.sum(min_count=1), 1)
+
+
 def _write(name: str, obj, out_dir: Path) -> None:
     path = out_dir / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -234,10 +239,10 @@ def live(
         energy["actual_until"] = _ms([last_full])[0]
     for model, g in f.groupby("model"):
         td = g[g["day"] == today]
-        energy["today_fc"][model] = _num(td["fc"].sum(), 1)
+        energy["today_fc"][model] = _energy(td["fc"])
         if last_full is not None:
-            energy["today_fc_to_now"][model] = _num(td.loc[td["time"] <= last_full, "fc"].sum(), 1)
-        energy["tomorrow_fc"][model] = _num(g.loc[g["day"] == days[-1], "fc"].sum(), 1)
+            energy["today_fc_to_now"][model] = _energy(td.loc[td["time"] <= last_full, "fc"])
+        energy["tomorrow_fc"][model] = _energy(g.loc[g["day"] == days[-1], "fc"])
 
     obs = storage.read(bom.SOURCE, st.id)
     weather = []
