@@ -134,7 +134,21 @@ const energy = computed(() => {
   const D = data.value
   if (!D) return null
   const sum = (a: (number | null)[]) => a.reduce<number>((x, y) => x + (y ?? 0), 0)
-  return { actual: sum(D.actual), fc: Object.fromEntries(Object.entries(D.forecasts).map(([k, v]) => [k, sum(v)])) }
+  // відхилення від факту: зі знаком (години гасяться) і за модулем кожної години (не гасяться);
+  // лише години, де є і прогноз, і факт, — інакше поточна неповна доба дала б хибні відсотки
+  const deviation = (v: (number | null)[]) => {
+    let net = 0, abs = 0, fact = 0
+    v.forEach((x, i) => {
+      const a = D.actual[i]
+      if (x === null || a === null || a === undefined) return
+      net += x - a
+      abs += Math.abs(x - a)
+      fact += a
+    })
+    return fact > 0 ? { net: (100 * net) / fact, abs: (100 * abs) / fact } : null
+  }
+  const dev = Object.fromEntries(Object.entries(D.forecasts).map(([k, v]) => [k, deviation(v)]))
+  return { dev, actual: sum(D.actual), fc: Object.fromEntries(Object.entries(D.forecasts).map(([k, v]) => [k, sum(v)])) }
 })
 </script>
 
@@ -179,15 +193,17 @@ const energy = computed(() => {
 
     <section v-if="data" class="card">
       <h2>Похибка за добу</h2>
-      <p class="sub muted small">nMAE по світлих годинах без аварій, % від доступної потужності ({{ fmt(data.capacity_mw, 1) }} МВт); енергія — сума за добу.</p>
+      <p class="sub muted small">nMAE по світлих годинах без аварій, % від доступної потужності ({{ fmt(data.capacity_mw, 1) }} МВт). Bias — середнє (прогноз − факт) на тих самих годинах: «+» — завищив, «−» — занизив. Енергія й відхилення — за всю добу, разом з аваріями, % від фактичної енергії: звичайне порівнює суми за добу, тож похибки різних годин гасяться; за модулем — сума |прогноз − факт| кожної години, тож не гасяться.</p>
       <table>
-        <thead><tr><th>Прогноз</th><th class="num">nMAE, %</th><th class="num">Енергія, МВт·год</th><th class="num">Відхилення від факту</th></tr></thead>
+        <thead><tr><th>Прогноз</th><th class="num">nMAE, %</th><th class="num">Bias, %</th><th class="num">Енергія, МВт·год</th><th class="num">Відхилення від факту, %</th><th class="num">Відхилення за модулем, %</th></tr></thead>
         <tbody>
-          <tr><td><b>Факт SCADA</b></td><td class="num">—</td><td class="num">{{ fmt(energy?.actual, 1) }}</td><td class="num">—</td></tr>
+          <tr><td><b>Факт SCADA</b></td><td class="num">—</td><td class="num">—</td><td class="num">{{ fmt(energy?.actual, 1) }}</td><td class="num">—</td><td class="num">—</td></tr>
           <tr v-for="[id, v] in scores" :key="id">
             <td>{{ label(id) }}</td><td class="num">{{ fmt(v, 1) }}</td>
+            <td class="num">{{ signed(data.nmbe?.[id], 1) }}</td>
             <td class="num">{{ fmt(energy?.fc[id], 1) }}</td>
-            <td class="num">{{ energy && energy.actual ? signed((100 * ((energy.fc[id] ?? 0) - energy.actual)) / energy.actual, 0) + ' %' : '—' }}</td>
+            <td class="num">{{ signed(energy?.dev[id]?.net, 1) }}</td>
+            <td class="num">{{ fmt(energy?.dev[id]?.abs, 1) }}</td>
           </tr>
         </tbody>
       </table>

@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 
+import numpy as np
 import pandas as pd
 
 from pvfb import config, storage
@@ -24,3 +25,12 @@ def test_live_energy_is_null_without_forecast(monkeypatch, tmp_path):
     e = export.live(config.get_station("royalla"), fc, now=now)["energy"]
     assert e["today_fc"] == {"ensemble": 6.0, "night": 0.0}
     assert e["tomorrow_fc"] == {"ensemble": None, "night": None}
+
+
+def test_day_bias_keeps_sign_on_the_same_hours():
+    """Похибки ±2 гасяться в bias, але не в nMAE; години поза маскою й без прогнозу не рахуємо."""
+    obs = np.array([8.0, 8.0, 8.0, 8.0])
+    ok = np.array([True, True, False, True])
+    fc = {"mix": [6.0, 10.0, 0.0, None], "low": [6.0, 6.0, 0.0, None]}
+    assert export._nmae(fc, obs, ok, 10.0) == {"mix": 20.0, "low": 20.0}
+    assert export._nmae(fc, obs, ok, 10.0, signed=True) == {"mix": 0.0, "low": -20.0}

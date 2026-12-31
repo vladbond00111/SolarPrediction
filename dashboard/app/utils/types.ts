@@ -103,6 +103,8 @@ export interface DayData {
   forecasts: Record<string, (number | null)[]>
   forecasts_update?: Record<string, (number | null)[]>
   nmae: Record<string, number | null>
+  /** bias: середнє (прогноз − факт) на тих самих годинах, що й nmae */
+  nmbe?: Record<string, number | null>
   nmae_after_update?: Record<string, { d1: number; update: number }>
   stops?: Stop[]
 }

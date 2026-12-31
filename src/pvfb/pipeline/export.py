@@ -557,13 +557,17 @@ def _by_hour(fc: pd.DataFrame) -> pd.DataFrame:
     return fc.assign(hour=(fc["time"] + AEST_SHIFT).dt.hour.replace(0, 24))
 
 
-def _nmae(series: dict[str, list], obs: np.ndarray, ok: np.ndarray, cap: float) -> dict:
+def _nmae(
+    series: dict[str, list], obs: np.ndarray, ok: np.ndarray, cap: float, signed: bool = False
+) -> dict:
+    """nMAE кожного прогнозу за добу, % від `cap`; `signed` — зі знаком, тобто bias (nMBE)."""
     out = {}
     for m, vals in series.items():
         v = np.array([np.nan if x is None else x for x in vals], dtype=float)
         mask = ok & ~np.isnan(v) & ~np.isnan(obs)
         if mask.any():
-            out[m] = _num(100 * np.mean(np.abs(v[mask] - obs[mask])) / cap, 2)
+            err = v[mask] - obs[mask]
+            out[m] = _num(100 * np.mean(err if signed else np.abs(err)) / cap, 2)
     return out
 
 
@@ -663,10 +667,11 @@ def day_files(
         ok = (a["qc_ok"].fillna(False) & a["daylight"].fillna(False)).to_numpy(bool)
         cap = ev.loc[ev["day"] == d, "cap"].dropna()
         cap = float(cap.iloc[0]) if len(cap) else None
-        scores, after = {}, {}
+        scores, bias, after = {}, {}, {}
         if cap and ok.any():
             obs = a["mw"].to_numpy(float)
             scores = _nmae(series, obs, ok, cap)
+            bias = _nmae(series, obs, ok, cap, signed=True)
             # D-1 і оновлення на однакових годинах: після видачі й там, де є обидва
             late = ok & (np.arange(1, 25) >= first_upd_hour)
             for m, u in updates.items():
@@ -689,6 +694,7 @@ def day_files(
             "forecasts": series,
             "forecasts_update": updates,
             "nmae": scores,
+            "nmbe": bias,
             "nmae_after_update": after,
             "stops": stops_by_day.get(d, []),
         }
