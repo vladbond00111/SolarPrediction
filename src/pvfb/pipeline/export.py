@@ -433,11 +433,16 @@ def metrics(
     d = ev[(ev["day"] >= TEST_START) & (ev["day"] <= end) & ev["daylight"]]
     models = [*backtest.MAIN_MODELS, "ensemble", "persistence", "climatology"]
     c = backtest.common_hours(d, models)
-    rep_hourly = backtest.score(c[c["qc_ok"]]).join(
-        backtest.score(c)[["nmae_pct"]].rename(columns={"nmae_pct": "nmae_raw_pct"})
+    # рейтинг — разом із корекцією, тож на спільних годинах після її розгону (60 діб);
+    # решта розрізів (місяці, теплові карти) — на всьому тестовому періоді
+    corrected = [m for m in correction.MODELS if m in set(d["model"])]
+    rk = backtest.common_hours(d, [*models, *corrected])
+    rk_ok = rk[rk["qc_ok"]].dropna(subset=["mw", "cap"])
+    rep_hourly = backtest.score(rk_ok).join(
+        backtest.score(rk)[["nmae_pct"]].rename(columns={"nmae_pct": "nmae_raw_pct"})
     )
     rep_hourly["skill"] = 1 - rep_hourly["nrmse_pct"] / rep_hourly.loc["persistence", "nrmse_pct"]
-    rep_daily = backtest.score_daily(backtest.daily_energy(c))
+    rep_daily = backtest.score_daily(backtest.daily_energy(rk))
     ranking = rep_hourly.join(rep_daily).sort_values("nmae_pct")
 
     c = c.assign(
@@ -446,7 +451,7 @@ def metrics(
     )
     ok = c[c["qc_ok"]]
     monthly = backtest.score(ok, by=["model", "month"])["nmae_pct"].unstack("month")
-    monthly = monthly.reindex(ranking.index)
+    monthly = monthly.reindex([m for m in ranking.index if m in monthly.index])
     ens = ok[ok["model"] == "ensemble"]
     heat = backtest.score(ens, by=["hour", "month"])
     heat_nmae = heat["nmae_pct"].unstack("month").sort_index()
@@ -463,6 +468,10 @@ def metrics(
     return {
         "period": {"start": TEST_START.isoformat(), "end": end.isoformat()},
         "common_hours": int(c["time"].nunique()),
+        "ranking_period": {
+            "start": rk_ok["day"].min().isoformat(),
+            "end": rk_ok["day"].max().isoformat(),
+        },
         "ranking": [
             {
                 "model": m,

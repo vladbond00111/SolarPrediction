@@ -21,11 +21,13 @@ const last = computed(() => {
   return { t: s.t[s.t.length - 1], mw: s.mw[s.mw.length - 1] }
 })
 
+const rankPeriod = computed(() => metrics.value?.ranking_period ?? metrics.value?.period)
 const tiles = computed(() => {
   const e = live.value?.energy
   if (!e) return []
   const best = metrics.value?.ranking.find((r) => r.kind === 'nwp')
   const ens = metrics.value?.ranking.find((r) => r.model === 'ensemble')
+  const lgbm = metrics.value?.ranking.find((r) => r.model === 'ens_lgbm')
   const fcNow = e.today_fc_to_now.ensemble
   const diff = e.today_actual !== null && fcNow ? (100 * (e.today_actual - fcNow)) / fcNow : null
   return [
@@ -45,9 +47,9 @@ const tiles = computed(() => {
       note: e.tomorrow_fc.ensemble == null ? 'ще не всі погодні моделі надійшли' : e.tomorrow_fc.ens_lgbm != null ? `ансамбль; з корекцією LightGBM — ${fmt(e.tomorrow_fc.ens_lgbm, 0)}` : 'ансамбль, запуск 12z UTC за D-2',
     },
     {
-      label: `Точність на тесті (${metrics.value ? monthLabel(metrics.value.period.start.slice(0, 7)) : ''} — ${metrics.value ? monthLabel(metrics.value.period.end.slice(0, 7)) : ''})`,
+      label: `Точність на тесті (${rankPeriod.value ? monthLabel(rankPeriod.value.start.slice(0, 7)) : ''} — ${rankPeriod.value ? monthLabel(rankPeriod.value.end.slice(0, 7)) : ''})`,
       value: `${fmt(ens?.nmae, 1)} %`, unit: 'nMAE',
-      note: best ? `ансамбль; найкраща окрема модель — ${best.label}, ${fmt(best.nmae, 1)} %` : '',
+      note: best ? `ансамбль${lgbm ? `; з LightGBM — ${fmt(lgbm.nmae, 1)} %` : ''}; найкраща окрема модель — ${best.label}, ${fmt(best.nmae, 1)} %` : '',
     },
   ]
 })
@@ -120,7 +122,7 @@ const rankOption = computed(() => {
       type: 'bar', barMaxWidth: 16,
       data: rows.map((r) => ({
         value: r.nmae,
-        itemStyle: { color: r.kind === 'baseline' ? t.muted : t.s1, borderRadius: [0, 4, 4, 0] },
+        itemStyle: { color: r.kind === 'baseline' ? t.muted : r.kind === 'corrected' ? t.s4 : t.s1, borderRadius: [0, 4, 4, 0] },
       })),
       label: { show: true, position: 'right', color: t.text, formatter: (p: any) => `${fmt(p.value, 1)} %` },
     }],
@@ -166,8 +168,8 @@ const rankOption = computed(() => {
     </ChartCard>
 
     <ChartCard v-if="metrics" title="Рейтинг прогнозів D-1"
-      :sub="`nMAE погодинно, % від доступної потужності; тест ${metrics.period.start} — ${metrics.period.end}, ${metrics.ranking[0]?.n_hours} спільних світлих годин без аварій. Сірі — базові прогнози. Ансамбль із корекцією порівнюємо окремо, у розділі «Аналіз»: він починається пізніше.`">
-      <EChart :option="rankOption" :height="380" label="Рейтинг моделей за nMAE" />
+      :sub="`nMAE погодинно, % від доступної потужності; ${rankPeriod?.start} — ${rankPeriod?.end}, ${metrics.ranking[0]?.n_hours} спільних світлих годин без аварій. Пурпурові — ансамбль зі статистичною корекцією, сірі — базові прогнози.${metrics.ranking_period ? ' Корекції потрібні 60 діб на розгін, тому рейтинг починається пізніше за тест.' : ''}`">
+      <EChart :option="rankOption" :height="440" label="Рейтинг моделей за nMAE" />
       <template #table>
         <table>
           <thead>

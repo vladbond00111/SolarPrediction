@@ -355,7 +355,7 @@ const outageStats = computed(() => {
 
     <section v-if="metrics" class="card">
       <h2>Модель × місяць</h2>
-      <p class="sub muted small">nMAE, % доступної потужності; ті самі спільні години, що й у рейтингу. Насиченіший колір — гірше; шкала — за моделями NWP. Грудень неповний.</p>
+      <p class="sub muted small">nMAE, % доступної потужності; спільні години всіх моделей за весь тестовий період (рейтинг на «Огляді» коротший через розгін корекції). Насиченіший колір — гірше; шкала — за моделями NWP. Грудень неповний.</p>
       <div class="table-scroll">
         <table>
           <thead><tr><th>Прогноз</th><th v-for="m in metrics.monthly.months" :key="m" class="num">{{ monthLabel(m) }}</th></tr></thead>

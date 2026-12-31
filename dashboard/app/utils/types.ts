@@ -39,6 +39,8 @@ export interface RankRow {
 export interface Metrics {
   period: { start: string; end: string }
   common_hours: number
+  /** рейтинг коротший за тест: корекції ансамблю потрібен розгін */
+  ranking_period?: { start: string; end: string }
   ranking: RankRow[]
   monthly: { months: string[]; rows: { model: string; label: string; nmae: (number | null)[] }[] }
   heatmap: { model: string; hours: number[]; months: string[]; nmae: (number | null)[][]; nmbe: (number | null)[][] }
