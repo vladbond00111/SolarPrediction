@@ -71,6 +71,27 @@ function cellStyle(v: number | null, range = monthRange.value) {
   return { background: ramp[k], color: darkText ? '#191919' : '#ffffff' }
 }
 
+// статистична корекція ансамблю: ті самі години для всіх трьох варіантів
+const cor = computed(() => metrics.value?.correction ?? null)
+const corLgbm = computed(() => cor.value?.rows.find((r) => r.model === 'ens_lgbm') ?? null)
+const corOption = computed(() => {
+  const t = tokens.value
+  const C = cor.value
+  if (!C) return null
+  const color: Record<string, string> = { ensemble: t.s1, ens_hourly: t.muted, ens_lgbm: t.s4 }
+  return {
+    ...base(t),
+    legend: { ...base(t).legend, icon: 'roundRect', itemHeight: 10, itemWidth: 10 },
+    tooltip: { ...base(t).tooltip, ...axisTooltip(t, (v) => String(v), '%'), axisPointer: { type: 'shadow', shadowStyle: { color: t.grid, opacity: 0.4 } } },
+    xAxis: categoryAxis(t, C.monthly.months.map(monthLabel)),
+    yAxis: valueAxis(t, 'nMAE, %', { min: 0 }),
+    series: C.monthly.rows.map((r) => ({
+      type: 'bar', name: r.label, data: r.nmae, barMaxWidth: 16, barGap: '15%',
+      itemStyle: { color: color[r.model], borderRadius: [4, 4, 0, 0] },
+    })),
+  }
+})
+
 // D-1 проти ранкового оновлення: ті самі години після 07:00 AEST
 const upd = computed(() => metrics.value?.update ?? null)
 const D1_NAME = 'D-1 · видача 11:00 напередодні'
@@ -342,6 +363,37 @@ const outageStats = computed(() => {
             <tr v-for="r in metrics.monthly.rows" :key="r.model">
               <td>{{ r.label }}</td>
               <td v-for="(v, j) in r.nmae" :key="j" class="num" :style="cellStyle(v)">{{ fmt(v, 1) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <ChartCard v-if="cor" title="Корекція ансамблю: LightGBM і поправка за годиною"
+      :sub="`nMAE по місяцях на однакових ${cor.n_hours} світлих годинах без аварій, ${cor.period.start} — ${cor.period.end}. LightGBM змінює похибку ансамблю на ${signed(-(corLgbm?.gain ?? 0), 1)} %. Навчання бачить факт лише до D-2; перші ${cor.warmup_days} діб — розгін.`">
+      <EChart v-if="corOption" :option="corOption" :height="320" label="nMAE ансамблю і двох варіантів корекції по місяцях" />
+      <template #table>
+        <table>
+          <thead><tr><th>Прогноз</th><th v-for="m in cor.monthly.months" :key="m" class="num">{{ monthLabel(m) }}</th></tr></thead>
+          <tbody>
+            <tr v-for="r in cor.monthly.rows" :key="r.model">
+              <td>{{ r.label }}</td><td v-for="(v, j) in r.nmae" :key="j" class="num">{{ fmt(v, 2) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
+    </ChartCard>
+    <section v-if="cor" class="card">
+      <h2>Що дає корекція за весь період</h2>
+      <p class="sub muted small">Інтервал — 95 %, бутстреп цілими добами. nRMSE знижується слабше за nMAE: корекція прибирає систематичні похибки, а не великі промахи через хмари.</p>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Прогноз</th><th class="num">nMAE, %</th><th class="num">Менше за ансамбль, п. п.</th><th class="num">nRMSE, %</th><th class="num">Зміщення, %</th><th class="num">Добова енергія nMAE, %</th></tr></thead>
+          <tbody>
+            <tr v-for="r in cor.rows" :key="r.model">
+              <td>{{ r.label }}</td><td class="num">{{ fmt(r.nmae, 2) }}</td>
+              <td class="num">{{ r.gain_ci[0] === null ? '—' : `${fmt(r.gain_ci[0], 2)}…${fmt(r.gain_ci[1], 2)}` }}</td>
+              <td class="num">{{ fmt(r.nrmse, 2) }}</td><td class="num">{{ signed(r.nmbe, 2) }}</td><td class="num">{{ fmt(r.daily_nmae, 1) }}</td>
             </tr>
           </tbody>
         </table>

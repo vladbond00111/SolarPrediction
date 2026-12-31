@@ -1,5 +1,5 @@
 export interface Series { t: number[]; mw: (number | null)[] }
-export interface ModelInfo { id: string; label: string; kind: 'nwp' | 'ensemble' | 'baseline'; optional: boolean }
+export interface ModelInfo { id: string; label: string; kind: 'nwp' | 'ensemble' | 'corrected' | 'baseline'; optional: boolean }
 export interface Meta {
   generated_at: string
   station: { name: string; duid: string; region: string; ac_mw: number; dc_mwp: number; tilt_deg: number; azimuth_deg: number; gcr: number; dc_loss: number; shade_factor: number; lat: number; lon: number }
@@ -43,8 +43,21 @@ export interface Metrics {
   heatmap: { model: string; hours: number[]; months: string[]; nmae: (number | null)[][]; nmbe: (number | null)[][] }
   history: { periods: string[]; rows: { model: string; label: string; nmae: (number | null)[] }[] }
   update: UpdateCmp | null
+  /** немає у файлах, створених до появи корекції */
+  correction?: Correction | null
   decomposition: Decomposition | null
   stops: StopsAdj | null
+}
+export interface CorrectionRow {
+  model: string; label: string; kind: string
+  nmae: number; nrmse: number; nmbe: number; daily_nmae: number | null
+  gain: number; gain_ci: [number | null, number | null]
+}
+export interface Correction {
+  period: { start: string; end: string }
+  n_hours: number; window_days: number; warmup_days: number; refit_days: number
+  rows: CorrectionRow[]
+  monthly: { months: string[]; rows: { model: string; label: string; nmae: (number | null)[] }[] }
 }
 export interface DecompRow {
   n_hours: number; n_days: number; total: number; weather: number; station: number

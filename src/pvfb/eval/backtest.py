@@ -9,6 +9,7 @@
 - `persistence`    — профіль факту за D-2 (остання повна доба);
 - `climatology`    — ясне небо × середній індекс ясності генерації за 30 діб до D-2;
 - `ensemble`       — середнє основних моделей NWP (без опційних);
+- `ens_hourly`, `ens_lgbm` — ансамбль зі статистичною корекцією (model/correction.py);
 - `satellite`      — модель на фактичному супутниковому опроміненні: «стеля» якості моделі
                      станції (це не прогноз, а оцінка похибки самого ланцюжка pvlib).
 """
@@ -21,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from pvfb import config, storage
-from pvfb.model import pvmodel
+from pvfb.model import correction, pvmodel
 from pvfb.sources import openmeteo
 
 BASELINES = ("persistence", "climatology", "satellite")
@@ -156,6 +157,14 @@ def nwp_forecasts(station_id: str = "royalla", horizon: str = "d1") -> pd.DataFr
     return pd.concat([fc, ens], ignore_index=True)
 
 
+def with_correction(
+    fc: pd.DataFrame, panel: pd.DataFrame, station_id: str = "royalla", days=None
+) -> pd.DataFrame:
+    """Прогнози D-1 + скоригований ансамбль (`days` — рахувати корекцію лише для цих діб)."""
+    cor = correction.correct(fc, panel, MAIN_MODELS, station_id, days)
+    return pd.concat([fc, cor], ignore_index=True) if len(cor) else fc
+
+
 def after_update_issue(fc: pd.DataFrame) -> pd.Series:
     """Маска годин, що починаються не раніше видачі оновлення (07:00 AEST своєї доби)."""
     issue = {d: pd.Timestamp(config.update_issue_utc(d)) for d in fc["day"].unique()}
@@ -167,7 +176,7 @@ def evaluation_frame(
 ) -> pd.DataFrame:
     """Усі прогнози D-1 + факт + прапорці QC в одній таблиці (довгий формат)."""
     st = config.get_station(station_id)
-    fc = nwp_forecasts(station_id) if fc is None else fc
+    fc = with_correction(nwp_forecasts(station_id), panel, station_id) if fc is None else fc
     fc = pd.concat([fc, baselines(panel, station_id)], ignore_index=True)
     cols = ["time", "mw", "qc_ok", "daylight", "outage", "regime"]
     df = fc.merge(panel[cols], on="time", how="inner")
@@ -251,7 +260,38 @@ def report(
         "hourly": hourly,
         "daily": score_daily(daily_energy(c)).sort_values("daily_nmae_pct"),
         "monthly": monthly.reindex(hourly.index),
+        **{f"correction: {k}": v for k, v in correction_comparison(df, start, end).items()},
     }
+
+
+def correction_comparison(ev: pd.DataFrame, start: date, end: date) -> dict[str, pd.DataFrame]:
+    """Ансамбль проти скоригованого на однакових годинах (після розгону корекції).
+
+    Окремо від головного рейтингу: корекція починається на 60 діб пізніше, і спільні години з
+    нею вкоротили б тест усім моделям. `gain_lo/hi` — 95 % інтервал зменшення nMAE щодо
+    ансамблю, в. п. (бутстреп цілими добами, бо похибки годин однієї доби залежні).
+    """
+    models = ["ensemble", *correction.MODELS]
+    d = ev[(ev["day"] >= start) & (ev["day"] <= end) & ev["daylight"]]
+    c = common_hours(d, models)
+    ok = c[c["qc_ok"]].dropna(subset=["mw", "cap"])
+    if ok.empty:
+        return {"models": pd.DataFrame(), "monthly": pd.DataFrame()}
+    table = score(ok).join(score_daily(daily_energy(c))).reindex(models)
+    base = table.loc["ensemble", "nmae_pct"]
+    table["gain_pct"] = 100 * (1 - table["nmae_pct"] / base)
+
+    ae = (ok["fc"] - ok["mw"]).abs().groupby([ok["day"], ok["model"]]).sum().unstack("model")
+    cap = ok[ok["model"] == "ensemble"].groupby("day")["cap"].sum().reindex(ae.index).to_numpy()
+    pick = np.random.default_rng(0).integers(0, len(ae), (2000, len(ae)))
+    for m in correction.MODELS:
+        diff = (ae["ensemble"] - ae[m]).to_numpy()
+        boot = 100 * diff[pick].sum(axis=1) / cap[pick].sum(axis=1)
+        table.loc[m, ["gain_lo", "gain_hi"]] = np.percentile(boot, [2.5, 97.5])
+    ok = ok.assign(month=pd.to_datetime(ok["day"]).dt.strftime("%Y-%m"))
+    monthly = score(ok, by=["model", "month"])["nmae_pct"].unstack("month").reindex(models)
+    table["start"], table["end"] = ok["day"].min(), ok["day"].max()
+    return {"models": table, "monthly": monthly}
 
 
 def update_comparison(

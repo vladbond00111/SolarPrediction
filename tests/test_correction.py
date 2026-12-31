@@ -1,0 +1,100 @@
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from pvfb import config
+from pvfb.eval import backtest
+from pvfb.model import correction
+
+MEMBERS = ["a", "b"]
+START = date(2026, 4, 5)
+N_DAYS = 75
+
+
+@pytest.fixture(scope="module")
+def data():
+    """Дві моделі, що завжди занижують факт на 1 МВт удень."""
+    t0 = pd.Timestamp(START, tz=config.MARKET_TZ)
+    t = pd.date_range(t0 + pd.Timedelta("1h"), periods=24 * N_DAYS, freq="1h").tz_convert("UTC")
+    local = (t - pd.Timedelta("1ns")).tz_convert(config.MARKET_TZ)
+    shape = np.clip(np.sin((local.hour - 6) / 12 * np.pi), 0, None)
+    base = 6 * shape * np.random.default_rng(0).uniform(0.4, 1.0, len(t))
+    frames = [
+        pd.DataFrame({"model": m, "day": local.date, "time": t, "fc": base + k})
+        for m, k in (("a", -0.1), ("b", 0.1), ("ensemble", 0.0))
+    ]
+    fc = pd.concat(frames, ignore_index=True)
+    panel = pd.DataFrame({"time": t, "mw": base + (shape > 0), "qc_ok": True})
+    return fc, panel
+
+
+def run(fc, panel, days=None):
+    out = correction.correct(fc, panel, MEMBERS, days=days)
+    return out.set_index(["model", "time"])["fc"].sort_index()
+
+
+def test_removes_systematic_error_after_warmup(data):
+    fc, panel = data
+    out = correction.correct(fc, panel, MEMBERS)
+    assert out["day"].min() == START + timedelta(days=correction.WARMUP_DAYS)
+    ens = fc[fc["model"] == "ensemble"]
+    x = out.merge(panel, on="time").merge(ens[["time", "fc"]], on="time", suffixes=("", "_ens"))
+    noon = x[x["fc_ens"] > 1.5]
+    before = (noon["fc_ens"] - noon["mw"]).abs().mean()
+    after = (noon["fc"] - noon["mw"]).abs().groupby(noon["model"]).mean()
+    assert before == pytest.approx(1.0)
+    assert after[correction.HOURLY] < 0.05 and after[correction.LGBM] < 0.3
+    night = x[x["time"].dt.tz_convert(config.MARKET_TZ).dt.hour < 4]
+    assert (night["fc"] == night["fc_ens"]).all()
+
+
+def test_uses_only_facts_known_at_issue_time(data):
+    """Факт за D-1 і пізніше не змінює прогноз на D, а факт за D-2 — змінює."""
+    fc, panel = data
+    d = START + timedelta(days=correction.WARMUP_DAYS + correction.REFIT_DAYS)  # доба перенавчання
+    day = backtest.market_day(panel["time"])
+    ref = run(fc, panel, [d])
+    future = panel.assign(mw=panel["mw"].where(day < d - timedelta(days=1), 9.0))
+    pd.testing.assert_series_equal(run(fc, future, [d]), ref)
+    known = panel.assign(mw=panel["mw"].where(day != d - timedelta(days=2), 9.0))
+    changed = run(fc, known, [d])
+    for m in correction.MODELS:
+        assert not np.allclose(changed[m], ref[m])
+
+
+def test_bad_hours_are_not_learned(data):
+    fc, panel = data
+    d = START + timedelta(days=correction.WARMUP_DAYS + 3)
+    bad = backtest.market_day(panel["time"]) == START + timedelta(days=50)
+    a = panel.assign(qc_ok=~bad)
+    b = a.assign(mw=a["mw"].where(~bad, 0.0))
+    pd.testing.assert_series_equal(run(fc, a, [d]), run(fc, b, [d]))
+
+
+def test_subset_of_days_matches_full_run(data):
+    """Щогодинний експорт (3 доби) і повний дають однакові числа."""
+    fc, panel = data
+    days = [START + timedelta(days=N_DAYS - k) for k in (3, 2, 1)]
+    full = correction.correct(fc, panel, MEMBERS)
+    full = full[full["day"].isin(days)].set_index(["model", "time"])["fc"].sort_index()
+    pd.testing.assert_series_equal(run(fc, panel, days), full)
+
+
+def test_missing_member_still_gets_forecast(data):
+    fc, panel = data
+    d = START + timedelta(days=N_DAYS - 1)
+    fc = fc[~((fc["model"] == "b") & (fc["day"] == d))]
+    out = run(fc, panel, [d])
+    assert len(out) == 48 and out.notna().all()
+
+
+def test_comparison_uses_common_hours(data):
+    fc, panel = data
+    ev = pd.concat([fc, correction.correct(fc, panel, MEMBERS)], ignore_index=True)
+    ev = ev.merge(panel, on="time").assign(daylight=True, cap=12.4)
+    r = backtest.correction_comparison(ev, START, START + timedelta(days=N_DAYS))["models"]
+    assert r["n_hours"].nunique() == 1
+    assert r.loc["ensemble", "gain_pct"] == 0
+    assert (r.loc[list(correction.MODELS), "gain_lo"] > 0).all()

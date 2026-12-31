@@ -9,6 +9,7 @@ const { data: meta } = useJson<Meta>('meta.json')
 const focus = ref('ecmwf_ifs')
 const showOthers = ref(false)
 const UPD = 'Ансамбль · оновлення 07:00'
+const LGBM = 'Ансамбль + LightGBM'
 
 const labels = computed(() => Object.fromEntries((meta.value?.models ?? []).map((m) => [m.id, m.label])))
 const nwpIds = computed(() => (meta.value?.models ?? []).filter((m) => m.kind === 'nwp').map((m) => m.id))
@@ -41,7 +42,7 @@ const tiles = computed(() => {
     {
       label: 'Прогноз D-1 на завтра',
       value: fmt(e.tomorrow_fc.ensemble, 0), unit: 'МВт·год',
-      note: 'ансамбль, запуск 12z UTC за D-2',
+      note: e.tomorrow_fc.ens_lgbm != null ? `ансамбль; з корекцією LightGBM — ${fmt(e.tomorrow_fc.ens_lgbm, 0)}` : 'ансамбль, запуск 12z UTC за D-2',
     },
     {
       label: `Точність на тесті (${metrics.value ? monthLabel(metrics.value.period.start.slice(0, 7)) : ''} — ${metrics.value ? monthLabel(metrics.value.period.end.slice(0, 7)) : ''})`,
@@ -64,6 +65,8 @@ const liveOption = computed(() => {
     }
   }
   if (L.forecasts.ensemble) series.push(line('Ансамбль', mid(L.forecasts.ensemble), t.s1, { z: 3 }))
+  const lgbm = L.forecasts.ens_lgbm
+  if (lgbm) series.push(line(LGBM, mid(lgbm), t.s4, { z: 3, lineStyle: { width: 2, color: t.s4, type: [6, 3] } }))
   // оновлення є лише з 07:00 кожної доби: між добами розриваємо лінію
   const upd = L.forecasts_update?.ensemble
   if (upd?.t.length) {
@@ -89,7 +92,7 @@ const liveOption = computed(() => {
   )
   return {
     ...base(t),
-    legend: { ...base(t).legend, data: ['Факт SCADA (5 хв)', 'Ансамбль', ...(upd?.t.length ? [UPD] : []), label(focus.value)] },
+    legend: { ...base(t).legend, data: ['Факт SCADA (5 хв)', 'Ансамбль', ...(lgbm ? [LGBM] : []), ...(upd?.t.length ? [UPD] : []), label(focus.value)] },
     tooltip: { ...base(t).tooltip, ...axisTooltip(t, (v) => `${dayLabel(Number(v))} ${hhmm(Number(v))} AEST`) },
     xAxis: timeAxis(t, { min: dayStart(L.days[0]), max: dayStart(tomorrow) + 86_400_000 }),
     yAxis: valueAxis(t, 'МВт', { min: 0, max: L.capacity_mw ? Math.ceil(L.capacity_mw + 1) : undefined }),
@@ -134,7 +137,7 @@ const rankOption = computed(() => {
     </div>
 
     <ChartCard title="Вчора, сьогодні, завтра"
-      sub="Факт — 5-хв SCADA; прогнози D-1 — середнє за годину (точка посередині години), запуск 12z UTC за D-2. Ранкове оновлення ансамблю (запуск 12z за D-1) з’являється о 07:00 AEST і йде з 07:00 до кінця доби.">
+      sub="Факт — 5-хв SCADA; прогнози D-1 — середнє за годину (точка посередині години), запуск 12z UTC за D-2. Ранкове оновлення ансамблю (запуск 12z за D-1) з’являється о 07:00 AEST і йде з 07:00 до кінця доби. Пунктир — ансамбль D-1 зі статистичною корекцією.">
       <template #actions>
         <label class="muted small">Модель
           <select v-model="focus">
@@ -163,7 +166,7 @@ const rankOption = computed(() => {
     </ChartCard>
 
     <ChartCard v-if="metrics" title="Рейтинг прогнозів D-1"
-      :sub="`nMAE погодинно, % від доступної потужності; тест ${metrics.period.start} — ${metrics.period.end}, ${metrics.ranking[0]?.n_hours} спільних світлих годин без аварій. Сірі — базові прогнози.`">
+      :sub="`nMAE погодинно, % від доступної потужності; тест ${metrics.period.start} — ${metrics.period.end}, ${metrics.ranking[0]?.n_hours} спільних світлих годин без аварій. Сірі — базові прогнози. Ансамбль із корекцією порівнюємо окремо, у розділі «Аналіз»: він починається пізніше.`">
       <EChart :option="rankOption" :height="380" label="Рейтинг моделей за nMAE" />
       <template #table>
         <table>

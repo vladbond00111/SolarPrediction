@@ -8,7 +8,8 @@
 - live.json      — SCADA 5 хв за 3 доби + прогнози на вчора/сьогодні/завтра (щогодини)
                    і ранкові оновлення на вчора/сьогодні;
 - metrics.json   — рейтинг моделей, добова енергія, «модель × місяць», «година × місяць»,
-                   D-1 проти ранкового оновлення, розклад похибки й точність за типом дня;
+                   D-1 проти ранкового оновлення, корекція ансамблю, розклад похибки,
+                   точність за типом дня;
 - regimes.json   — щоденний індекс доступності, аварійні години, знайдені стрибки;
 - outages.json   — події зупинок (5 хв, з підтвердженням обліком AEMO) і підсумок за режимами;
 - days/YYYY-MM.json — для кожної доби: факт, QC, прогнози всіх моделей і оновлення, похибки.
@@ -29,7 +30,7 @@ import pandas as pd
 
 from pvfb import config, storage
 from pvfb.eval import backtest, decompose, outages, panel, qc
-from pvfb.model import pvmodel, regimes
+from pvfb.model import correction, pvmodel, regimes
 from pvfb.sources import aemo, bom, cams, meter, openmeteo, reanalysis, satellite
 
 log = logging.getLogger(__name__)
@@ -39,6 +40,8 @@ AEST_SHIFT = pd.Timedelta(hours=10)
 TEST_START = date(2026, 4, 3)
 BASELINE_LABELS = {
     "ensemble": "Ансамбль (середнє 7 моделей)",  # або 6, якщо запуску однієї немає
+    "ens_lgbm": "Ансамбль + LightGBM",
+    "ens_hourly": "Ансамбль + поправка за годиною",
     "persistence": "Persistence (факт D-2)",
     "climatology": "Кліматологія 30 діб",
     "satellite": "Модель на супутнику (не прогноз)",
@@ -109,7 +112,7 @@ def _model_list() -> list[dict]:
         for m in config.MODELS.values()
     ]
     models += [
-        {"id": k, "label": v, "kind": "baseline", "optional": False}
+        {"id": k, "label": v, "kind": _kind(k), "optional": False}
         for k, v in BASELINE_LABELS.items()
     ]
     return models
@@ -118,6 +121,8 @@ def _model_list() -> list[dict]:
 def _kind(model_id: str) -> str:
     if model_id in config.MODELS:
         return "nwp"
+    if model_id in correction.MODELS:
+        return "corrected"
     return "ensemble" if model_id == "ensemble" else "baseline"
 
 
@@ -296,6 +301,42 @@ def update_json(cmp: dict[str, pd.DataFrame]) -> dict:
     }
 
 
+def correction_json(ev: pd.DataFrame, end: date) -> dict | None:
+    """Етап 7.3: ансамбль проти поправки за годиною й LightGBM на однакових годинах."""
+    cmp = backtest.correction_comparison(ev, TEST_START, end)
+    m, mon = cmp["models"], cmp["monthly"]
+    if m.empty:
+        return None
+    first = m.iloc[0]
+    return {
+        "period": {"start": first["start"].isoformat(), "end": first["end"].isoformat()},
+        "n_hours": int(first["n_hours"]),
+        "window_days": correction.HOURLY_WINDOW_DAYS,
+        "warmup_days": correction.WARMUP_DAYS,
+        "refit_days": correction.REFIT_DAYS,
+        "rows": [
+            {
+                "model": k,
+                "label": _label(k),
+                "kind": _kind(k),
+                "nmae": _num(r.nmae_pct, 2),
+                "nrmse": _num(r.nrmse_pct, 2),
+                "nmbe": _num(r.nmbe_pct, 2),
+                "daily_nmae": _num(r.daily_nmae_pct, 2),
+                "gain": _num(r.gain_pct, 1),
+                "gain_ci": [_num(r.gain_lo, 2), _num(r.gain_hi, 2)],
+            }
+            for k, r in m.iterrows()
+        ],
+        "monthly": {
+            "months": list(mon.columns),
+            "rows": [
+                {"model": k, "label": _label(k), "nmae": _nums(mon.loc[k], 2)} for k in mon.index
+            ],
+        },
+    }
+
+
 def decomposition_json(ev: pd.DataFrame, h: pd.DataFrame, end: date) -> dict | None:
     """Етапи 7.1–7.2: погода проти моделі станції й точність за типом дня (тест, є супутник)."""
     d = ev[(ev["day"] >= TEST_START) & (ev["day"] <= end)]
@@ -455,6 +496,7 @@ def metrics(
             ],
         },
         "update": update_json(cmp) if cmp is not None else None,
+        "correction": correction_json(ev, end),
         "decomposition": decomposition_json(ev, h, end) if h is not None else None,
         "stops": stops_json(ev, h, end) if h is not None else None,
     }
@@ -643,10 +685,13 @@ def day_files(
 
 
 def export_live(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
-    """Легкий експорт для щогодинного job: live.json + meta.json."""
+    """Експорт для щогодинного job: live.json + meta.json (корекція — лише для трьох діб)."""
     st = config.get_station(station_id)
     p = pvmodel.PlantParams.from_station(st)
-    fc = backtest.nwp_forecasts(station_id, "d1")
+    today = datetime.now(config.MARKET_TZ).date()
+    days = [today + timedelta(days=k) for k in (-1, 0, 1)]
+    h = panel.build(station_id, p)
+    fc = backtest.with_correction(backtest.nwp_forecasts(station_id, "d1"), h, station_id, days)
     upd = backtest.nwp_forecasts(station_id, "update")
     _write("live.json", live(st, fc, upd), out_dir)
     _write("meta.json", meta(st, p), out_dir)
@@ -659,7 +704,7 @@ def export_all(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
     h = panel.build(station_id, p)
     flagged = qc.flag_5min(storage.read(aemo.SOURCE, st.id), p, storage.read(meter.SOURCE, st.id))
     stops = outages.events(flagged, h, st)
-    fc = backtest.nwp_forecasts(station_id, "d1")
+    fc = backtest.with_correction(backtest.nwp_forecasts(station_id, "d1"), h, station_id)
     upd = backtest.nwp_forecasts(station_id, "update")
     ev = backtest.evaluation_frame(h, station_id, fc)
     end = datetime.now(config.MARKET_TZ).date() - timedelta(days=1)

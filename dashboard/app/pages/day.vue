@@ -13,6 +13,7 @@ const showOthers = ref(false)
 const showBaselines = ref(false)
 const showUpdate = ref(true)
 const UPD = 'Ансамбль · оновлення 07:00'
+const LGBM = 'Ансамбль + LightGBM'
 const data = shallowRef<DayData | null>(null)
 const loading = ref(false)
 const missing = ref(false)
@@ -79,6 +80,7 @@ const option = computed(() => {
   // модель на супутнику — орієнтир, а не прогноз: сірий пунктир
   if (f.satellite) series.push(line(label('satellite'), f.satellite, t.muted, { z: 2, lineStyle: { width: 1.5, color: t.muted, type: [4, 3] } }))
   if (f.ensemble) series.push(line('Ансамбль', f.ensemble, t.s1, { z: 3 }))
+  if (f.ens_lgbm) series.push(line(LGBM, f.ens_lgbm, t.s4, { z: 3, lineStyle: { width: 2, color: t.s4, type: [6, 3] } }))
   const upd = D.forecasts_update?.ensemble
   const hasUpd = showUpdate.value && !!upd && upd.some((x) => x !== null)
   if (hasUpd) series.push(line(UPD, upd, t.s3, { z: 3 }))
@@ -106,6 +108,7 @@ const option = computed(() => {
   }))
   const legend = ['Факт SCADA']
   if (f.ensemble) legend.push('Ансамбль')
+  if (f.ens_lgbm) legend.push(LGBM)
   if (hasUpd) legend.push(UPD)
   if (f[focus.value]) legend.push(label(focus.value))
   if (f.satellite) legend.push(label('satellite'))
