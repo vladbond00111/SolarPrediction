@@ -34,6 +34,12 @@ def main(argv: list[str] | None = None) -> None:
     fc.add_argument("--start", type=date.fromisoformat, default=None)
     fc.add_argument("--end", type=date.fromisoformat, default=None)
     fc.add_argument("--pause", type=float, default=1.0, help="пауза між запитами, с")
+    intr = sub.add_parser(
+        "intraday", help="уточнити години, які ще можна змінити, і записати видачу"
+    )
+    intr.add_argument(
+        "--backfill", type=date.fromisoformat, help="лише зібрати 06z/12z з цієї доби"
+    )
     sub.add_parser("fit-geometry", help="підбір нахилу/азимуту/затінення/втрат (режим A)")
     sub.add_parser("regimes", help="щоденний індекс доступності й знайдені стрибки")
     bt = sub.add_parser("backtest", help="метрики D-1 і ранкового оновлення (за замовч. тест B2)")
@@ -66,6 +72,13 @@ def main(argv: list[str] | None = None) -> None:
         weather.backfill_reanalysis(args.station, args.start)
     elif args.cmd == "nwp-d1":
         forecasts.collect_d1(args.station, args.start, args.end, args.pause)
+    elif args.cmd == "intraday":
+        from pvfb.pipeline import intraday
+
+        if args.backfill:
+            intraday.collect(args.station, start=args.backfill)
+        else:
+            _run_all([("nwp", intraday.collect), ("issue", intraday.issue)], args.station)
     elif args.cmd in ("fit-geometry", "regimes", "backtest"):
         analysis(args)
     elif args.cmd == "export":
@@ -99,7 +112,7 @@ def analysis(args) -> None:
     import pandas as pd
 
     from pvfb import config
-    from pvfb.eval import backtest, panel
+    from pvfb.eval import backtest, intraday, panel
     from pvfb.model import geometry_fit, pvmodel, regimes
 
     pd.set_option("display.width", 200)
@@ -133,3 +146,5 @@ def analysis(args) -> None:
         upd = backtest.update_comparison(h, args.start, end, args.station)
         for name, table in upd.items():
             print(f"\n== D-1 vs update 07:00 AEST: {name}\n{table.round(2).to_string()}")
+        for name, table in intraday.comparison(h, args.start, end, args.station).items():
+            print(f"\n== D-1 vs intraday (-4 h): {name}\n{table.round(2).to_string()}")

@@ -61,6 +61,7 @@ def nwp_power(station_id: str = "royalla", horizon: str = "d1") -> pd.DataFrame:
     """Потужність за кожною моделлю для діб D (запуск за правилом `horizon`): model, day, time, fc.
 
     horizon="d1"     — запуск 12z UTC за D-2 (видача 11:00 AEST D-1);
+    horizon="early"  — запуск 06z UTC за D-1 (лише для уточнення протягом доби, eval/intraday.py);
     horizon="update" — запуск 12z UTC за D-1 (ранкове оновлення 07:00 AEST у добу D).
     """
     st = config.get_station(station_id)

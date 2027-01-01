@@ -81,17 +81,24 @@ def collect_d1(
     return added
 
 
-def _fetch_with_fallback(http, st: config.Station, run: datetime, models, pause_s: float):
+def _fetch_with_fallback(
+    http,
+    st: config.Station,
+    run: datetime,
+    models,
+    pause_s: float,
+    hours: int = openmeteo.FORECAST_HOURS,
+):
     """Один запит на всі моделі; якщо 400 (якоїсь моделі немає для цього запуску) — по одній."""
     try:
-        return openmeteo.fetch_run(http, st.lat, st.lon, run, models)
+        return openmeteo.fetch_run(http, st.lat, st.lon, run, models, hours)
     except ValueError:
         log.warning("run %s: multi-model request failed, retrying per model", run)
     parts = []
     for m in models:
         time.sleep(pause_s)
         try:
-            parts.append(openmeteo.fetch_run(http, st.lat, st.lon, run, [m]))
+            parts.append(openmeteo.fetch_run(http, st.lat, st.lon, run, [m], hours))
         except ValueError as e:
             log.warning("skip: %s", e)
     parts = [p for p in parts if not p.empty]

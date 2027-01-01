@@ -22,7 +22,14 @@ MARKET_TZ = ZoneInfo("Etc/GMT-10")  # AEST = UTC+10; знак в Etc/ інвер
 ISSUE_TIME_LOCAL = time(11, 0)  # видача прогнозу D-1 об 11:00 AEST (= 01:00 UTC)
 UPDATE_ISSUE_LOCAL = time(7, 0)  # ранкове оновлення в саму добу D (запуск 12z UTC за D-1)
 D1_RUN_HOUR_UTC = 12  # для доби D беремо запуск 12z UTC за D-2 (у всіх моделей однаковий)
+EARLY_RUN_HOUR_UTC = 6  # запуск 06z UTC за D-1: готовий близько опівночі AEST, для ранкових годин
 AVAILABILITY_MARGIN = timedelta(hours=1)  # запас до виміряної затримки появи запуску
+
+# Уточнення протягом доби (етап 9): прогноз на годину можна змінити не пізніше ніж за 3 год до її
+# початку; планова видача — за 4 год, тобто запуск о 08:xx AEST уточнює 12:00–13:00.
+INTRADAY_GATE = timedelta(hours=3)
+INTRADAY_LEAD = timedelta(hours=4)
+HOUR = timedelta(hours=1)
 
 
 def data_dir() -> Path:
@@ -170,11 +177,26 @@ def update_issue_utc(target_day: date) -> datetime:
     return datetime.combine(target_day, UPDATE_ISSUE_LOCAL, MARKET_TZ).astimezone(UTC)
 
 
-HORIZONS = {"d1": d1_run_utc, "update": update_run_utc}
+def early_run_utc(target_day: date) -> datetime:
+    """Запуск 06z UTC за D-1: свіжіший за D-1, доки ранкового 12z ще немає."""
+    return datetime.combine(target_day - timedelta(days=1), time(EARLY_RUN_HOUR_UTC), UTC)
+
+
+HORIZONS = {"d1": d1_run_utc, "early": early_run_utc, "update": update_run_utc}
 
 
 def run_for(target_day: date, horizon: str = "d1") -> datetime:
     return HORIZONS[horizon](target_day)
+
+
+def intraday_gate(label: datetime) -> datetime:
+    """Крайній строк змін для години з міткою кінця `label` (сам строк ще годиться)."""
+    return label - HOUR - INTRADAY_GATE
+
+
+def intraday_target(now: datetime) -> datetime:
+    """Мітка кінця години, яку планово уточнює запуск у момент `now` (08:07 → 13:00 AEST)."""
+    return now.replace(minute=0, second=0, microsecond=0) + INTRADAY_LEAD + HOUR
 
 
 def run_available_at(model: NwpModel, run: datetime) -> datetime:

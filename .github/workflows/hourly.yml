@@ -25,6 +25,9 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --no-dev
       - run: uv run pvfb hourly
+      - name: Уточнення прогнозу — нові запуски 06z/12z і видача для ще відкритих годин
+        if: ${{ !cancelled() }}
+        run: uv run pvfb intraday
       - name: Export live JSON for the dashboard
         if: ${{ !cancelled() }}
         run: uv run pvfb export --live
