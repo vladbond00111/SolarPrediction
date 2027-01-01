@@ -389,10 +389,10 @@ const outageStats = computed(() => {
       <p class="sub muted small">Інтервал — 95 %, бутстреп цілими добами. nRMSE знижується слабше за nMAE: корекція прибирає систематичні похибки, а не великі промахи через хмари.</p>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>Прогноз</th><th class="num">nMAE, %</th><th class="num">Менше за ансамбль, п. п.</th><th class="num">nRMSE, %</th><th class="num">Зміщення, %</th><th class="num">Добова енергія nMAE, %</th></tr></thead>
+          <thead><tr><th>Прогноз</th><th class="num">nMAE, %</th><th class="num">WAPE, %</th><th class="num">Менше за ансамбль, п. п.</th><th class="num">nRMSE, %</th><th class="num">Зміщення, %</th><th class="num">WAPE добової енергії, %</th></tr></thead>
           <tbody>
             <tr v-for="r in cor.rows" :key="r.model">
-              <td>{{ r.label }}</td><td class="num">{{ fmt(r.nmae, 2) }}</td>
+              <td>{{ r.label }}</td><td class="num">{{ fmt(r.nmae, 2) }}</td><td class="num">{{ fmt(r.wape, 1) }}</td>
               <td class="num">{{ r.gain_ci[0] === null ? '—' : `${fmt(r.gain_ci[0], 2)}…${fmt(r.gain_ci[1], 2)}` }}</td>
               <td class="num">{{ fmt(r.nrmse, 2) }}</td><td class="num">{{ signed(r.nmbe, 2) }}</td><td class="num">{{ fmt(r.daily_nmae, 1) }}</td>
             </tr>

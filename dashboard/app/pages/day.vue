@@ -201,9 +201,9 @@ const energy = computed(() => {
 
     <section v-if="data" class="card">
       <h2>Похибка за добу</h2>
-      <p class="sub muted small">nMAE по світлих годинах без аварій, % від доступної потужності ({{ fmt(data.capacity_mw, 1) }} МВт). Bias — середнє (прогноз − факт) на тих самих годинах: «+» — завищив, «−» — занизив. Енергія й відхилення — за всю добу, разом з аваріями, % від фактичної енергії: звичайне порівнює суми за добу, тож похибки різних годин гасяться; за модулем — сума |прогноз − факт| кожної години, тож не гасяться.</p>
+      <p class="sub muted small">nMAE по світлих годинах без аварій, % від доступної потужності ({{ fmt(data.capacity_mw, 1) }} МВт). Bias — середнє (прогноз − факт) на тих самих годинах: «+» — завищив, «−» — занизив. Енергія й відхилення — за всю добу, разом з аваріями, % від фактичної енергії: звичайне порівнює суми за добу, тож похибки різних годин гасяться; WAPE — сума |прогноз − факт| кожної години, тож не гасяться.</p>
       <table>
-        <thead><tr><th>Прогноз</th><th class="num">nMAE, %</th><th class="num">Bias, %</th><th class="num">Енергія, МВт·год</th><th class="num">Відхилення від факту, %</th><th class="num">Відхилення за модулем, %</th></tr></thead>
+        <thead><tr><th>Прогноз</th><th class="num">nMAE, %</th><th class="num">Bias, %</th><th class="num">Енергія, МВт·год</th><th class="num">Відхилення від факту, %</th><th class="num">WAPE (відхилення за модулем), %</th></tr></thead>
         <tbody>
           <tr><td><b>Факт SCADA</b></td><td class="num">—</td><td class="num">—</td><td class="num">{{ fmt(energy?.actual, 1) }}</td><td class="num">—</td><td class="num">—</td></tr>
           <tr v-for="[id, v] in scores" :key="id">

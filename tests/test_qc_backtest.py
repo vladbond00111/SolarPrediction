@@ -74,6 +74,7 @@ def test_score_and_ensemble():
     s = backtest.score(df).loc["ensemble"]
     assert s["nmae_pct"] == pytest.approx(100 * (1 + 1 + 0) / 3 / 10)
     assert s["nmbe_pct"] == 0.0
+    assert s["wape_pct"] == pytest.approx(100 * 2 / 24)  # Σ|похибка| / Σ факт
 
 
 def test_select_runs_and_update_mask():

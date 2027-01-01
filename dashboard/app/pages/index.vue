@@ -117,7 +117,7 @@ const rankOption = computed(() => {
       formatter: (p: any) => {
         const r = rows[p.dataIndex]
         return `<b>${fmt(r.nmae, 2)} %</b> <span style="color:${t.text2}">nMAE · ${esc(r.label)}</span><br>`
-          + `<span style="color:${t.text2}">nRMSE ${fmt(r.nrmse, 2)} % · зміщення ${signed(r.nmbe, 2)} % · skill ${fmt(r.skill, 2)}</span>`
+          + `<span style="color:${t.text2}">WAPE ${fmt(r.wape, 1)} % · nRMSE ${fmt(r.nrmse, 2)} % · зміщення ${signed(r.nmbe, 2)} % · skill ${fmt(r.skill, 2)}</span>`
       },
     },
     xAxis: valueAxis(t, '', { axisLabel: { color: t.text2, formatter: '{value} %' } }),
@@ -177,12 +177,12 @@ const rankOption = computed(() => {
       <template #table>
         <table>
           <thead>
-            <tr><th>Прогноз</th><th class="num">nMAE, %</th><th class="num">nRMSE, %</th><th class="num">Зміщення, %</th>
-              <th class="num">nMAE з аваріями, %</th><th class="num">Skill vs persistence</th><th class="num">Добова енергія nMAE, %</th></tr>
+            <tr><th>Прогноз</th><th class="num">nMAE, %</th><th class="num">WAPE, %</th><th class="num">nRMSE, %</th><th class="num">Зміщення, %</th>
+              <th class="num">nMAE з аваріями, %</th><th class="num">Skill vs persistence</th><th class="num">WAPE добової енергії, %</th></tr>
           </thead>
           <tbody>
             <tr v-for="r in metrics.ranking" :key="r.model">
-              <td>{{ r.label }}</td><td class="num">{{ fmt(r.nmae, 2) }}</td><td class="num">{{ fmt(r.nrmse, 2) }}</td>
+              <td>{{ r.label }}</td><td class="num">{{ fmt(r.nmae, 2) }}</td><td class="num">{{ fmt(r.wape, 1) }}</td><td class="num">{{ fmt(r.nrmse, 2) }}</td>
               <td class="num">{{ signed(r.nmbe, 2) }}</td><td class="num">{{ fmt(r.nmae_raw, 2) }}</td>
               <td class="num">{{ fmt(r.skill, 2) }}</td><td class="num">{{ fmt(r.daily_nmae, 1) }}</td>
             </tr>

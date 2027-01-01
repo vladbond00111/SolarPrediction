@@ -33,6 +33,8 @@ export interface Live {
 }
 export interface RankRow {
   model: string; label: string; kind: string; n_hours: number
+  /** немає у файлах, створених до появи метрики */
+  wape?: number
   nmae: number; nrmse: number; nmbe: number; nmae_raw: number; skill: number
   n_days: number | null; daily_nmae: number | null; daily_nmbe: number | null
 }
@@ -53,6 +55,7 @@ export interface Metrics {
 }
 export interface CorrectionRow {
   model: string; label: string; kind: string
+  wape?: number
   nmae: number; nrmse: number; nmbe: number; daily_nmae: number | null
   gain: number; gain_ci: [number | null, number | null]
 }

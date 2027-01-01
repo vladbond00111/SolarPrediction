@@ -188,18 +188,19 @@ def evaluation_frame(
 
 
 def score(df: pd.DataFrame, by: list[str] | str = "model") -> pd.DataFrame:
-    """nMAE, nRMSE, nMBE (% від ефективної потужності режиму) і skill щодо persistence."""
+    """nMAE, nRMSE, nMBE (% ефективної потужності режиму) і WAPE (% фактичної енергії)."""
     d = df.dropna(subset=["fc", "mw", "cap"])
     err = d["fc"] - d["mw"]
-    g = pd.DataFrame({"ae": err.abs(), "se": err**2, "e": err, "cap": d["cap"]}).groupby(
-        [d[c] for c in ([by] if isinstance(by, str) else by)]
-    )
+    g = pd.DataFrame(
+        {"ae": err.abs(), "se": err**2, "e": err, "cap": d["cap"], "mw": d["mw"]}
+    ).groupby([d[c] for c in ([by] if isinstance(by, str) else by)])
     out = pd.DataFrame(
         {
             "n_hours": g["ae"].size(),
             "nmae_pct": 100 * g["ae"].mean() / g["cap"].mean(),
             "nrmse_pct": 100 * np.sqrt(g["se"].mean()) / g["cap"].mean(),
             "nmbe_pct": 100 * g["e"].mean() / g["cap"].mean(),
+            "wape_pct": 100 * g["ae"].sum() / g["mw"].sum(),
         }
     )
     return out
