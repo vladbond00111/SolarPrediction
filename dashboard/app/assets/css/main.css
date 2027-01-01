@@ -62,7 +62,7 @@ p { margin: 0 0 8px; }
 .card-head .sub { color: var(--text-secondary); font-size: 13px; margin-top: 2px; }
 
 .grid { display: grid; gap: 16px; }
-.tiles { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.tiles { grid-template-columns: repeat(auto-fit, minmax(172px, 1fr)); }
 .two { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
 
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 16px; }

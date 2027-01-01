@@ -5,6 +5,7 @@ import pytest
 
 from pvfb import config, storage
 from pvfb.eval import backtest, intraday
+from pvfb.pipeline import export
 from pvfb.pipeline import intraday as live
 
 D = date(2026, 12, 10)
@@ -116,3 +117,52 @@ def test_journal_appends_only_changes(monkeypatch, tmp_path):
     table["n_fresh"] = 0
     table["fc"] = 1.0
     assert live.issue(now=aest(6, 20)) == 0  # лише запуски D-1 — уточнення немає
+
+
+def journal_row(label, issued, fc, runs="new"):
+    row = {"time": label, "issued_at": issued, "d1": 5.0, "fresh": fc, "fc": fc}
+    return {**row, "p10": fc - 1, "p90": fc + 1, "runs": runs, "n_fresh": 7}
+
+
+def frame(rows):
+    df = pd.DataFrame(rows)
+    for c in {"time", "issued_at"} & set(df.columns):
+        df[c] = pd.to_datetime(df[c], utc=True).astype(storage.TIME_DTYPE)
+    return df
+
+
+def test_live_quality_counts_missed_late_and_stale_hours():
+    """4 світлі години: вчасно, зі старим запуском, із запізненням і зовсім без видачі."""
+    labels = [aest(h) for h in (12, 13, 14, 15)]
+    j = frame(
+        [
+            journal_row(labels[0], aest(7, 7), 6.0),
+            journal_row(labels[1], aest(1, 7), 7.0, runs="old"),
+            journal_row(labels[2], aest(10, 1), 6.0),
+        ]
+    )
+    panel = frame({"time": labels, "mw": 6.0, "qc_ok": True, "daylight": True})
+    replay = frame([{"time": t, "runs": "new"} for t in labels])
+    q = intraday.journal_quality(j, replay, panel, D)
+    assert (q["n_hours"], q["issued"], q["on_plan"], q["n_scored"]) == (4, 2, 1, 2)
+    assert q["d1"] == pytest.approx(100 / 12.4) and q["fc"] == pytest.approx(50 / 12.4)
+    assert intraday.journal_quality(j, replay, panel, D - timedelta(days=1)) is None
+
+
+def test_day_page_uses_replay_only_before_the_journal_starts():
+    before = D - timedelta(days=1)
+    replay = frame([journal_row(aest(12, day=d), None, 9.0) for d in (before, D)])
+    replay = replay.drop(columns="issued_at").assign(day=[before, D])
+    j = frame([journal_row(aest(13), aest(7, 7), 6.0)])
+    x = export.refined_hours(replay, j)
+    assert x[["day", "fc"]].values.tolist() == [[before, 9.0], [D, 6.0]]
+    assert x["issued_at"].isna().tolist() == [True, False]
+
+
+def test_live_energy_keeps_day_ahead_where_not_refined():
+    t = pd.Series([aest(12), aest(13)])
+    d1 = frame({"model": "ens_lgbm", "day": D, "time": t, "fc": [5.0, 5.0]})
+    j = frame([journal_row(aest(13), aest(7, 7), 6.0), journal_row(aest(12), aest(9), 1.0)])
+    x = export.intraday_live(j, d1, [D])
+    assert x["mw"] == [6.0] and x["energy"] == {D.isoformat(): 11.0}
+    assert export.intraday_live(j.iloc[:0], d1, [D]) is None

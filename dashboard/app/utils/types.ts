@@ -23,6 +23,11 @@ export interface Live {
   forecasts_update: Record<string, Series>
   /** смуга P10–P90 навколо ens_lgbm; немає у файлах, створених до її появи */
   band?: { t: number[]; p10: (number | null)[]; p90: (number | null)[] } | null
+  /** чинні уточнення протягом доби (журнал видач); null — для цих діб їх ще немає */
+  intraday?: {
+    t: number[]; d1: (number | null)[]; mw: (number | null)[]; p10: (number | null)[]; p90: (number | null)[]
+    issued: number[]; energy: Record<string, number | null>
+  } | null
   /** null — прогнозу ще немає (не надійшов запуск NWP) */
   energy: {
     today_actual: number | null
@@ -53,6 +58,7 @@ export interface Metrics {
   /** немає у файлах, створених до появи корекції */
   correction?: Correction | null
   band?: BandQuality | null
+  intraday?: IntradayCmp | null
   decomposition: Decomposition | null
   stops: StopsAdj | null
 }
@@ -61,6 +67,13 @@ export interface CorrectionRow {
   wape?: number
   nmae: number; nrmse: number; nmbe: number; daily_nmae: number | null
   gain: number; gain_ci: [number | null, number | null]
+}
+export interface IntradayCmp {
+  period: { start: string; end: string }
+  n_hours: number; d1: number; fc: number; gain_ci: [number, number]; inside: number; width: number
+  hours: { label: string; d1: number; fc: number; n: number }[]
+  /** живі видачі за завершені доби */
+  live: { start: string; end: string; n_hours: number; issued: number; on_plan: number; n_scored: number; d1: number | null; fc: number | null } | null
 }
 export interface BandQuality {
   period: { start: string; end: string }
@@ -117,6 +130,11 @@ export interface DayData {
   forecasts: Record<string, (number | null)[]>
   forecasts_update?: Record<string, (number | null)[]>
   band?: { p10: (number | null)[]; p90: (number | null)[] } | null
+  /** уточнення протягом доби; issued = null — відтворено бектестом, а не видано наживо */
+  intraday?: {
+    fc: (number | null)[]; p10: (number | null)[]; p90: (number | null)[]; issued: (string | null)[]
+    nmae?: { d1: number; fc: number }
+  } | null
   nmae: Record<string, number | null>
   /** bias: середнє (прогноз − факт) на тих самих годинах, що й nmae */
   nmbe?: Record<string, number | null>

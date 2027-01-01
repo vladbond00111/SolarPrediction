@@ -115,6 +115,27 @@ function bandBars(names: string[], values: number[], digits: number, target?: nu
 const coverOption = computed(() => bandQ.value && bandBars(bandQ.value.monthly.map((r) => monthLabel(r.month)), bandQ.value.monthly.map((r) => r.inside), 0, bandQ.value.target))
 const reliabilityOption = computed(() => bandQ.value && bandBars(bandQ.value.reliability.map((r) => WIDTHS[r.key]), bandQ.value.reliability.map((r) => r.abs_err), 1))
 
+// уточнення протягом доби: D-1 LightGBM проти найсвіжіших запусків
+const intra = computed(() => metrics.value?.intraday ?? null)
+const intraOption = computed(() => {
+  const t = tokens.value
+  const X = intra.value
+  if (!X) return null
+  const bar = (name: string, key: 'd1' | 'fc', color: string) => ({
+    type: 'bar', name, data: X.hours.map((r) => r[key]), barMaxWidth: 28, barGap: '10%',
+    itemStyle: { color, borderRadius: [4, 4, 0, 0] },
+    label: { show: true, position: 'top', color: t.text2, fontSize: 11, formatter: (p: any) => fmt(p.value, 1) },
+  })
+  return {
+    ...base(t),
+    legend: { ...base(t).legend, icon: 'roundRect', itemHeight: 10, itemWidth: 10 },
+    tooltip: { ...base(t).tooltip, ...axisTooltip(t, (v) => `Години ${v}`, '%', 2) },
+    xAxis: categoryAxis(t, X.hours.map((r) => r.label)),
+    yAxis: valueAxis(t, 'nMAE, %', { min: 0 }),
+    series: [bar('D-1 з LightGBM', 'd1', t.s4), bar('Уточнений прогноз', 'fc', t.s3)],
+  }
+})
+
 // D-1 проти ранкового оновлення: ті самі години після 07:00 AEST
 const upd = computed(() => metrics.value?.update ?? null)
 const D1_NAME = 'D-1 · видача 11:00 напередодні'
@@ -448,6 +469,34 @@ const outageStats = computed(() => {
           </table>
         </template>
       </ChartCard>
+    </div>
+
+    <div v-if="intra" class="grid two">
+      <ChartCard title="Уточнення протягом доби: D-1 проти свіжіших запусків"
+        :sub="`Бектест: кожну годину видано за 4 години до її початку. ${intra.n_hours} світлих годин без аварій, ${intra.period.start} — ${intra.period.end}. nMAE ${fmt(intra.d1, 2)} → ${fmt(intra.fc, 2)} %; 95 % інтервал виграшу ${fmt(intra.gain_ci[0], 2)}–${fmt(intra.gain_ci[1], 2)} п. п.`">
+        <EChart v-if="intraOption" :option="intraOption" :height="280" label="nMAE прогнозу D-1 і уточненого за годиною доби" />
+        <template #table>
+          <table>
+            <thead><tr><th>Години, AEST</th><th class="num">D-1, %</th><th class="num">Уточнений, %</th><th class="num">Годин</th></tr></thead>
+            <tbody><tr v-for="r in intra.hours" :key="r.label"><td>{{ r.label }}</td><td class="num">{{ fmt(r.d1, 2) }}</td><td class="num">{{ fmt(r.fc, 2) }}</td><td class="num">{{ r.n }}</td></tr></tbody>
+          </table>
+        </template>
+      </ChartCard>
+      <section class="card">
+        <h2>Живі видачі</h2>
+        <p class="sub muted small">Що справді видано до строку, а не відтворено за архівом. Лише завершені доби.</p>
+        <table v-if="intra.live">
+          <tbody>
+            <tr><td>Період</td><td class="num">{{ intra.live.start }} — {{ intra.live.end }}</td></tr>
+            <tr><td>Світлих годин</td><td class="num">{{ intra.live.n_hours }}</td></tr>
+            <tr><td>Уточнено до строку</td><td class="num">{{ intra.live.issued }} ({{ fmt(100 * intra.live.issued / intra.live.n_hours, 0) }} %)</td></tr>
+            <tr><td>На тих самих запусках, що й у бектесті</td><td class="num">{{ intra.live.on_plan }} ({{ fmt(100 * intra.live.on_plan / intra.live.n_hours, 0) }} %)</td></tr>
+            <tr><td>nMAE D-1 з LightGBM, %</td><td class="num">{{ fmt(intra.live.d1, 2) }}</td></tr>
+            <tr><td>nMAE уточненого, %</td><td class="num">{{ fmt(intra.live.fc, 2) }}</td></tr>
+          </tbody>
+        </table>
+        <p v-else class="muted">Завершених діб із живими видачами ще немає.</p>
+      </section>
     </div>
 
     <div v-if="upd" class="grid two">

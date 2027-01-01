@@ -29,8 +29,9 @@ import numpy as np
 import pandas as pd
 
 from pvfb import config, storage
-from pvfb.eval import backtest, decompose, outages, panel, qc
+from pvfb.eval import backtest, decompose, intraday, outages, panel, qc
 from pvfb.model import correction, pvmodel, regimes
+from pvfb.pipeline.intraday import SOURCE as INTRADAY_SOURCE
 from pvfb.sources import aemo, bom, cams, meter, openmeteo, reanalysis, satellite
 
 log = logging.getLogger(__name__)
@@ -208,6 +209,7 @@ def live(
     upd: pd.DataFrame | None = None,
     now: datetime | None = None,
     band: pd.DataFrame | None = None,
+    journal: pd.DataFrame | None = None,
 ) -> dict:
     """Остання SCADA (5 хв) + прогнози на вчора/сьогодні/завтра (година, кінець інтервалу).
 
@@ -280,8 +282,65 @@ def live(
         "forecasts": forecasts,
         "forecasts_update": updates,
         "band": band_series,
+        "intraday": intraday_live(journal, f, days),
         "energy": energy,
         "weather": weather,
+    }
+
+
+def intraday_live(journal: pd.DataFrame | None, fc: pd.DataFrame, days: list[date]) -> dict | None:
+    """Етап 9: чинні уточнення на ці доби (з журналу видач) і добова енергія разом із ними."""
+    if journal is None or journal.empty:
+        return None
+    e = intraday.effective(journal)
+    e = e.assign(day=backtest.market_day(e["time"]))
+    e = e[e["day"].isin(days)]
+    if e.empty:
+        return None
+    # години без уточнення лишаються за D-1
+    d1 = fc[fc["model"] == correction.LGBM].set_index("time")
+    best = e.set_index("time")["fc"].reindex(d1.index).fillna(d1["fc"])
+    return {
+        "t": _ms(e["time"]),
+        "d1": _nums(e["d1"]),
+        "mw": _nums(e["fc"]),
+        "p10": _nums(e["p10"]),
+        "p90": _nums(e["p90"]),
+        "issued": _ms(e["issued_at"]),
+        "energy": {d.isoformat(): _energy(best[d1["day"] == d]) for d in days},
+    }
+
+
+def intraday_json(
+    replay: pd.DataFrame, journal: pd.DataFrame, h: pd.DataFrame, end: date
+) -> dict | None:
+    """Етап 9: D-1 проти уточнення — бектест і живі видачі."""
+    cmp = intraday.comparison(h, TEST_START, end, fc=replay)
+    if not cmp:
+        return None
+    t = cmp["total"].iloc[0]
+    live_q = intraday.journal_quality(journal, replay, h, end)
+    if live_q:
+        live_q = {
+            **live_q,
+            "start": live_q["start"].isoformat(),
+            "end": live_q["end"].isoformat(),
+            "d1": _num(live_q["d1"], 2),
+            "fc": _num(live_q["fc"], 2),
+        }
+    return {
+        "period": {"start": t["start"].isoformat(), "end": t["end"].isoformat()},
+        "n_hours": int(t["n_hours"]),
+        "d1": _num(t["d1_nmae"], 2),
+        "fc": _num(t["fc_nmae"], 2),
+        "gain_ci": [_num(t["gain_lo"], 2), _num(t["gain_hi"], 2)],
+        "inside": _num(t["inside"], 1),
+        "width": _num(t["width"], 1),
+        "hours": [
+            {"label": k, "d1": _num(r.d1_nmae, 2), "fc": _num(r.fc_nmae, 2), "n": int(r.n_hours)}
+            for k, r in cmp["by hour"].iterrows()
+        ],
+        "live": live_q,
     }
 
 
@@ -675,10 +734,12 @@ def day_files(
     upd: pd.DataFrame | None = None,
     stops: pd.DataFrame | None = None,
     band: pd.DataFrame | None = None,
+    refined: pd.DataFrame | None = None,
 ) -> dict[str, dict]:
     """days/YYYY-MM.json: по добі — 24 значення на години 01…24 (кінець години, AEST).
 
     `upd` — ранкові оновлення (NWP, ансамбль і його корекція); години до видачі (≤ 07:00) — null.
+    `refined` — уточнення протягом доби (`refined_hours`).
     `nmae_after_update` — nMAE D-1 і оновлення на тих самих годинах після 07:00.
     """
     hrs = h[["time", "market_day", "mw", "qc_ok", "outage", "daylight"]].copy()
@@ -691,6 +752,9 @@ def day_files(
     band_by_day = {}
     if band is not None and not band.empty:
         band_by_day = dict(tuple(_by_hour(band).groupby("day")))
+    refined_by_day = {}
+    if refined is not None and not refined.empty:
+        refined_by_day = dict(tuple(_by_hour(refined).groupby("day")))
     first_upd_hour = config.UPDATE_ISSUE_LOCAL.hour + 1  # перша година, що починається о 07:00
     stops_by_day: dict = {}
     if stops is not None and not stops.empty:
@@ -745,6 +809,15 @@ def day_files(
                 pair = _nmae({"d1": series[m], "update": u}, obs, both, cap)
                 if len(pair) == 2:
                     after[m] = pair
+        intra = None
+        if d in refined_by_day:
+            r = refined_by_day[d].set_index("hour").reindex(range(1, 25))
+            intra = {k: _nums(r[k], 3) for k in ("fc", "p10", "p90")}
+            intra["issued"] = [None if pd.isna(x) else _hhmm(x) for x in r["issued_at"]]
+            both = ok & r["fc"].notna().to_numpy() & r["d1"].notna().to_numpy()
+            if cap and both.any():
+                pair = {"d1": _nums(r["d1"], 3), "fc": intra["fc"]}
+                intra["nmae"] = _nmae(pair, a["mw"].to_numpy(float), both, cap)
         month = d.strftime("%Y-%m")
         out.setdefault(month, {"days": {}})["days"][d.isoformat()] = {
             "actual": _nums(a["mw"], 3),
@@ -759,12 +832,28 @@ def day_files(
             }
             if d in band_by_day
             else None,
+            "intraday": intra,
             "nmae": scores,
             "nmbe": bias,
             "nmae_after_update": after,
             "stops": stops_by_day.get(d, []),
         }
     return out
+
+
+def refined_hours(replay: pd.DataFrame, journal: pd.DataFrame) -> pd.DataFrame:
+    """Уточнення для сторінки доби: до появи журналу — бектест (issued_at порожній), далі — лише
+    справжні видачі. Тож у живих добах пропущена година лишається порожньою."""
+    cols = ["day", "time", "d1", "fc", "p10", "p90", "issued_at"]
+    past = replay[replay["p90"] > 0].assign(
+        issued_at=pd.Series(pd.NaT, index=replay.index, dtype=storage.TIME_DTYPE)
+    )
+    if journal.empty:
+        return past[cols]
+    e = intraday.effective(journal)
+    e = e.assign(day=backtest.market_day(e["time"]))
+    past = past[past["day"] < e["day"].min()]
+    return pd.concat([past[cols], e[cols]], ignore_index=True)
 
 
 # --- точки входу ----------------------------------------------------------------------------
@@ -779,9 +868,10 @@ def export_live(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
     h = panel.build(station_id, p)
     fc = backtest.with_correction(backtest.nwp_forecasts(station_id, "d1"), h, station_id, days)
     band = correction.band(fc, h, backtest.MAIN_MODELS, station_id, days)
+    journal = storage.read(INTRADAY_SOURCE, st.id)
     upd = backtest.nwp_forecasts(station_id, "update")
     upd = backtest.with_correction(upd, h, station_id, days)
-    _write("live.json", live(st, fc, upd, band=band), out_dir)
+    _write("live.json", live(st, fc, upd, band=band, journal=journal), out_dir)
     _write("meta.json", meta(st, p), out_dir)
     log.info("export live → %s", out_dir)
 
@@ -797,14 +887,18 @@ def export_all(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
     upd = backtest.with_correction(backtest.nwp_forecasts(station_id, "update"), h, station_id)
     ev = backtest.evaluation_frame(h, station_id, fc)
     end = datetime.now(config.MARKET_TZ).date() - timedelta(days=1)
+    replay = intraday.forecast(h, station_id)
+    journal = storage.read(INTRADAY_SOURCE, st.id)
     cmp = backtest.update_comparison(h, TEST_START, end, station_id, fc, upd)
 
     _write("meta.json", meta(st, p), out_dir)
-    _write("live.json", live(st, fc, upd, band=band), out_dir)
-    _write("metrics.json", metrics(ev, end, cmp, h, band), out_dir)
+    _write("live.json", live(st, fc, upd, band=band, journal=journal), out_dir)
+    scores = metrics(ev, end, cmp, h, band)
+    scores["intraday"] = intraday_json(replay, journal, h, end)
+    _write("metrics.json", scores, out_dir)
     _write("regimes.json", regimes_json(h, st, p), out_dir)
     _write("outages.json", outages_json(stops, h, flagged), out_dir)
-    months = day_files(ev, h, upd, stops, band)
+    months = day_files(ev, h, upd, stops, band, refined_hours(replay, journal))
     for month, obj in months.items():
         _write(f"days/{month}.json", obj, out_dir)
     _write("days/index.json", {"months": sorted(months)}, out_dir)

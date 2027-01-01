@@ -8,9 +8,8 @@ const { data: meta } = useJson<Meta>('meta.json')
 
 const focus = ref('ecmwf_ifs')
 const showOthers = ref(false)
-const UPD = 'Ансамбль · оновлення 07:00'
 const LGBM = 'Ансамбль + LightGBM'
-const UPD_LGBM = 'Оновлення 07:00 + LightGBM'
+const INTRA = 'Уточнений прогноз'
 const BAND = 'P10–P90 (LightGBM)'
 
 const labels = computed(() => Object.fromEntries((meta.value?.models ?? []).map((m) => [m.id, m.label])))
@@ -21,6 +20,30 @@ const last = computed(() => {
   const s = live.value?.scada
   if (!s || !s.t.length) return null
   return { t: s.t[s.t.length - 1], mw: s.mw[s.mw.length - 1] }
+})
+
+// найближча світла година, яку ще можна змінити: строк — 3 год до її початку (мітка — кінець години)
+const HOUR = 3_600_000
+const GATE = 4 * HOUR
+const clock = ref(Date.now() + 10 * HOUR) // «настінний» AEST, як і час у JSON
+let timer: ReturnType<typeof setInterval> | undefined
+onMounted(() => { timer = setInterval(() => { clock.value = Date.now() + 10 * HOUR }, 30_000) })
+onUnmounted(() => clearInterval(timer))
+const nextHour = computed(() => {
+  const d1 = live.value?.forecasts.ens_lgbm
+  if (!d1) return null
+  const i = d1.t.findIndex((t, k) => t - GATE >= clock.value && (d1.mw[k] ?? 0) >= 0.05)
+  if (i < 0) return null
+  const t = d1.t[i]!
+  const X = live.value?.intraday
+  const k = X?.t.indexOf(t) ?? -1
+  const gate = `зміни до ${hhmm(t - GATE)}`
+  const was = fmt(d1.mw[i], 1)
+  return {
+    label: `Можна змінити: ${dayLabel(t - HOUR)}, ${hhmm(t - HOUR)}–${hhmm(t)}`,
+    value: fmt(k >= 0 ? X!.mw[k] : d1.mw[i], 1), unit: 'МВт',
+    note: k >= 0 ? `було ${was}; P10–P90: ${fmt(X!.p10[k], 1)}–${fmt(X!.p90[k], 1)}; видано о ${hhmm(X!.issued[k]!)}, ${gate}` : `прогноз D-1, уточнення ще немає; ${gate}`,
+  }
 })
 
 const rankPeriod = computed(() => metrics.value?.ranking_period ?? metrics.value?.period)
@@ -75,13 +98,9 @@ const liveOption = computed(() => {
   if (b?.t.length) series.push(range(BAND, b.t.map((x, i) => [x - 1_800_000, b.p10[i] ?? null, b.p90[i] ?? null]), t.s4))
   const lgbm = L.forecasts.ens_lgbm
   if (lgbm) series.push(line(LGBM, mid(lgbm), t.s4, { z: 3, lineStyle: { width: 2, color: t.s4, type: [6, 3] } }))
-  // оновлення є лише з 07:00 кожної доби: між добами розриваємо лінію
-  const upd = L.forecasts_update?.ensemble
-  if (upd?.t.length) {
-    series.push(line(UPD, gaps(upd), t.s3, { z: 3 }))
-  }
-  const updLgbm = L.forecasts_update?.ens_lgbm
-  if (updLgbm?.t.length) series.push(line(UPD_LGBM, gaps(updLgbm), t.s3, { z: 3, lineStyle: { width: 2, color: t.s3, type: [6, 3] } }))
+  // уточнення є лише для світлих годин: між добами розриваємо лінію
+  const intra = L.intraday
+  if (intra?.t.length) series.push(line(INTRA, gaps(intra), t.s3, { z: 3 }))
   if (L.forecasts[focus.value]) series.push(line(label(focus.value), mid(L.forecasts[focus.value]), t.s2, { z: 3 }))
   const dayStart = (iso: string) => Date.parse(`${iso}T00:00:00Z`)
   const tomorrow = L.days[2]
@@ -101,7 +120,7 @@ const liveOption = computed(() => {
   )
   return {
     ...base(t),
-    legend: { ...base(t).legend, data: ['Факт SCADA (5 хв)', 'Ансамбль', ...(lgbm ? [dashed(LGBM)] : []), ...(b?.t.length ? [BAND] : []), ...(upd?.t.length ? [UPD] : []), ...(updLgbm?.t.length ? [dashed(UPD_LGBM)] : []), label(focus.value)] },
+    legend: { ...base(t).legend, data: ['Факт SCADA (5 хв)', 'Ансамбль', ...(lgbm ? [dashed(LGBM)] : []), ...(b?.t.length ? [BAND] : []), ...(intra?.t.length ? [INTRA] : []), label(focus.value)] },
     tooltip: { ...base(t).tooltip, ...axisTooltip(t, (v) => `${dayLabel(Number(v))} ${hhmm(Number(v))} AEST`) },
     xAxis: timeAxis(t, { min: dayStart(L.days[0]), max: dayStart(tomorrow) + 86_400_000 }),
     yAxis: valueAxis(t, 'МВт', { min: 0, max: L.capacity_mw ? Math.ceil(L.capacity_mw + 1) : undefined }),
@@ -142,11 +161,12 @@ const rankOption = computed(() => {
     <div class="grid tiles">
       <StatTile hero label="Потужність зараз" :value="last ? fmt(last.mw, 1) : '—'" unit="МВт"
         :note="last ? `SCADA о ${hhmm(last.t)} AEST · доступно ~${fmt(live?.capacity_mw, 1)} з 20 МВт` : ''" />
+      <StatTile v-if="nextHour" v-bind="nextHour" />
       <StatTile v-for="x in tiles" :key="x.label" v-bind="x" />
     </div>
 
     <ChartCard title="Вчора, сьогодні, завтра"
-      sub="Факт — 5-хв SCADA; прогнози D-1 — середнє за годину (точка посередині години), запуск 12z UTC за D-2. Ранкове оновлення ансамблю (запуск 12z за D-1) з’являється о 07:00 AEST і йде з 07:00 до кінця доби. Пунктир — той самий прогноз зі статистичною корекцією LightGBM. Заливка — його смуга P10–P90: факт має потрапляти в неї приблизно у 8 світлих годинах із 10; що вона ширша, то менш надійний прогноз.">
+      sub="Факт — 5-хв SCADA; прогнози D-1 — середнє за годину (точка посередині години), запуск 12z UTC за D-2. Пунктир — ансамбль зі статистичною корекцією LightGBM. Уточнений прогноз враховує свіжіші запуски погодних моделей; кожну годину можна змінити не пізніше ніж за 3 години до її початку. Заливка — смуга прогнозу D-1 P10–P90: факт має потрапляти в неї приблизно у 8 світлих годинах із 10; що вона ширша, то менш надійний прогноз.">
       <template #actions>
         <label class="muted small">Модель
           <select v-model="focus">
@@ -168,6 +188,7 @@ const rankOption = computed(() => {
               <td class="num">{{ fmt(live.energy.today_fc[id], 1) }}</td>
               <td class="num">{{ fmt(live.energy.tomorrow_fc[id], 1) }}</td>
             </tr>
+            <tr v-if="live.intraday"><td>Уточнений прогноз</td><td v-for="d in live.days" :key="d" class="num">{{ d === live.days[0] ? '—' : fmt(live.intraday.energy[d], 1) }}</td></tr>
             <tr><td>Факт (до останньої повної години)</td><td class="num">—</td><td class="num">{{ fmt(live.energy.today_actual, 1) }}</td><td class="num">—</td></tr>
           </tbody>
         </table>

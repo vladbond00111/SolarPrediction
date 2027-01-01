@@ -110,23 +110,39 @@ def effective(journal: pd.DataFrame) -> pd.DataFrame:
     return j.drop_duplicates("time", keep="last").sort_values("time").reset_index(drop=True)
 
 
-def comparison(
-    panel: pd.DataFrame, start: date, end: date, station_id: str = "royalla"
-) -> dict[str, pd.DataFrame]:
-    """Бектест: D-1 LightGBM проти уточнення, виданого за 4 год, на однакових світлих годинах."""
+def scored(
+    fc: pd.DataFrame, panel: pd.DataFrame, start: date, end: date, station_id: str = "royalla"
+) -> pd.DataFrame:
+    """Світлі години без аварій із фактом: похибки D-1 і уточнення, % доступної потужності."""
     st = config.get_station(station_id)
-    x = forecast(panel, station_id).merge(
-        panel[["time", "mw", "qc_ok", "daylight"]], on="time", how="inner"
-    )
+    x = fc.drop(columns="day", errors="ignore")
+    x = x.assign(day=backtest.market_day(x["time"]))
+    x = x.merge(panel[["time", "mw", "qc_ok", "daylight"]], on="time", how="inner")
     x = x[x["day"].between(start, end) & x["daylight"] & x["qc_ok"]]
     x = x.assign(cap=x["day"].map({d: correction._capacity(st, d) for d in x["day"].unique()}))
     x = x.dropna(subset=["mw", "cap"])
-    if x.empty:
-        return {}
     for c in ("d1", "fresh", "fc"):
         x[f"{c}_nmae"] = 100 * (x[c] - x["mw"]).abs() / x["cap"]
     x["inside"] = 100.0 * x["mw"].between(x["p10"], x["p90"])
     x["width"] = 100 * (x["p90"] - x["p10"]) / x["cap"]
+    return x
+
+
+def comparison(
+    panel: pd.DataFrame,
+    start: date,
+    end: date,
+    station_id: str = "royalla",
+    fc: pd.DataFrame | None = None,
+) -> dict[str, pd.DataFrame]:
+    """Бектест: D-1 LightGBM проти уточнення, виданого за 4 год, на однакових світлих годинах.
+
+    `fc` — готовий вихід `forecast`, щоб не рахувати двічі.
+    """
+    fc = forecast(panel, station_id) if fc is None else fc
+    x = scored(fc, panel, start, end, station_id)
+    if x.empty:
+        return {}
     local_hour = (x["time"] - pd.Timedelta("1h")).dt.tz_convert(config.MARKET_TZ).dt.hour + 1
     x["hours"] = None
     for name, (lo, hi) in HOUR_GROUPS.items():
@@ -136,8 +152,44 @@ def comparison(
     groups = x.groupby("hours")[cols].mean().reindex(list(HOUR_GROUPS))
     groups["n_hours"] = x.groupby("hours").size()
     total = x[cols].mean().to_frame("усі").T.assign(n_hours=len(x), n_days=x["day"].nunique())
+    total["start"], total["end"] = x["day"].min(), x["day"].max()
     daily = (x["d1_nmae"] - x["fc_nmae"]).groupby(x["day"]).agg(["sum", "size"]).to_numpy()
     pick = np.random.default_rng(0).integers(0, len(daily), (2000, len(daily)))
     boot = daily[pick, 0].sum(axis=1) / daily[pick, 1].sum(axis=1)
     total[["gain_lo", "gain_hi"]] = np.percentile(boot, [2.5, 97.5])
     return {"total": total, "by hour": groups}
+
+
+def journal_quality(
+    journal: pd.DataFrame,
+    replay: pd.DataFrame,
+    panel: pd.DataFrame,
+    end: date,
+    station_id: str = "royalla",
+) -> dict | None:
+    """Живі видачі за завершені доби: скільки годин уточнено вчасно і з якою похибкою.
+
+    `on_plan` — чинна видача використала ті самі запуски, що й бектест (`replay`), тобто
+    вийшла не пізніше, ніж планувалося. None — журнал ще не має завершених діб.
+    """
+    if journal.empty:
+        return None
+    start = backtest.market_day(journal["time"]).min()
+    day = backtest.market_day(panel["time"])
+    light = panel.loc[panel["daylight"] & day.between(start, end), ["time"]]
+    if light.empty:
+        return None
+    e = effective(journal)
+    x = light.merge(e[["time", "runs"]], on="time", how="left")
+    x = x.merge(replay[["time", "runs"]], on="time", how="left", suffixes=("", "_plan"))
+    s = scored(e, panel, start, end, station_id)
+    return {
+        "start": start,
+        "end": end,
+        "n_hours": len(x),
+        "issued": int(x["runs"].notna().sum()),
+        "on_plan": int((x["runs"].notna() & (x["runs"] == x["runs_plan"])).sum()),
+        "n_scored": len(s),
+        "d1": s["d1_nmae"].mean() if len(s) else None,
+        "fc": s["fc_nmae"].mean() if len(s) else None,
+    }
