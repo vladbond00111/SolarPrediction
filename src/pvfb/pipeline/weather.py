@@ -33,11 +33,19 @@ def backfill_satellite(station_id: str = "royalla", start: date = date(2024, 1, 
 def collect_cams(
     station_id: str = "royalla", start: date | None = None, end: date | None = None
 ) -> int:
-    """CAMS 15 хв за [start, end]; за замовчуванням останні 5 діб (перекриття ловить правки)."""
+    """CAMS 15 хв за [start, end].
+
+    За замовчуванням останні 5 діб (перекриття ловить правки), а якщо збір стояв довше — від
+    останньої збереженої доби, щоб пропуск закрився сам.
+    """
     st = config.get_station(station_id)
     today = datetime.now(config.MARKET_TZ).date()
     end = end or today - timedelta(days=1)
-    start = start or end - timedelta(days=4)
+    if start is None:
+        start = end - timedelta(days=4)
+        last = storage.last_time(cams.SOURCE, st.id)
+        if last is not None:
+            start = min(start, last.date())
     df = cams.fetch(st.lat, st.lon, start, end)
     added = storage.upsert(df, cams.SOURCE, st.id)
     log.info("cams %s: %s → %s rows=%d added=%d", st.id, start, end, len(df), added)
