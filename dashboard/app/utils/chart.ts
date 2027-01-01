@@ -92,6 +92,29 @@ export function line(name: string, data: unknown[], color: string, extra: object
 /** Ключ легенди для пунктирної лінії: два штрихи, щоб не плутати із суцільною того ж кольору. */
 export const dashed = (name: string) => ({ name, icon: 'path://M0,0h6v3h-6z M8,0h6v3h-6z' })
 
+/** Смуга між нижньою й верхньою межею: точки [x, низ, верх]; розриви — там, де є null. */
+export function range(name: string, data: [number, number | null, number | null][], color: string) {
+  const runs: [number, number, number][][] = [[]]
+  for (const [x, lo, hi] of data) {
+    if (lo === null || hi === null) runs.push([])
+    else runs[runs.length - 1]!.push([x, lo, hi])
+  }
+  return {
+    type: 'custom', name, data, color, silent: true, z: 1, clip: true,
+    encode: { x: 0, y: [1, 2] },
+    itemStyle: { color, opacity: 0.45 }, // ключ легенди; сама смуга прозоріша
+    // увесь контур малює перша точка: окремі шматки дали б видимі шви
+    renderItem: (params: any, api: any) => params.dataIndexInside !== 0 ? undefined : {
+      type: 'group',
+      children: runs.filter((r) => r.length > 1).map((r) => ({
+        type: 'polygon', silent: true,
+        shape: { points: [...r.map(([x, lo]) => api.coord([x, lo])), ...[...r].reverse().map(([x, , hi]) => api.coord([x, hi]))] },
+        style: { fill: color, opacity: 0.27 },
+      })),
+    },
+  }
+}
+
 /** Підказка на всю вертикаль: значення спереду (жирне), назва — другорядна, ключ — штрих. */
 export function axisTooltip(t: Tokens, header: (axisValue: number | string) => string, unit = 'МВт', digits = 2) {
   return {
@@ -103,9 +126,10 @@ export function axisTooltip(t: Tokens, header: (axisValue: number | string) => s
         .filter((p) => p.value !== null && p.value !== undefined && (Array.isArray(p.value) ? p.value[1] !== null : true))
         .map((p) => {
           const v = Array.isArray(p.value) ? p.value[1] : p.value
+          const text = p.seriesType === 'custom' ? `${fmt(v, digits)}–${fmt(p.value[2], digits)}` : fmt(v, digits)
           return `<div style="display:flex;align-items:center;gap:8px;line-height:20px">`
             + `<span style="display:inline-block;width:12px;height:2px;background:${p.color}"></span>`
-            + `<b style="min-width:52px;font-variant-numeric:tabular-nums">${fmt(v, digits)} ${unit}</b>`
+            + `<b style="min-width:52px;font-variant-numeric:tabular-nums">${text} ${unit}</b>`
             + `<span style="color:${t.text2}">${esc(p.seriesName)}</span></div>`
         })
       return `<div style="color:${t.text2};margin-bottom:4px">${esc(header(params[0].axisValue))}</div>${rows.join('')}`

@@ -116,3 +116,33 @@ def test_update_comparison_adds_corrected_rows(data):
     assert m.loc["ensemble", "gain_pct"] == pytest.approx(50, abs=1)
     assert m.loc[correction.LGBM, "nmae_pct_update"] < m.loc["ensemble", "nmae_pct_update"]
     assert r["ensemble_monthly"].columns[0] == "2026-04"
+
+
+def test_band_covers_target_share_and_brackets_p50(data):
+    """Шум ±1 МВт: смуга тримає P50 усередині й накриває приблизно 80 % годин."""
+    fc, panel = data
+    noise = np.random.default_rng(3).uniform(-1, 1, len(panel))
+    panel = panel.assign(mw=(panel["mw"] + noise * (panel["mw"] > 1.5)).clip(lower=0))
+    full = pd.concat([fc, correction.correct(fc, panel, MEMBERS)], ignore_index=True)
+    b = correction.band(full, panel, MEMBERS)
+    x = b.merge(full[full["model"] == correction.LGBM][["time", "fc"]], on="time")
+    assert len(x) == len(b) == 24 * (N_DAYS - correction.WARMUP_DAYS)
+    assert (x["p10"] <= x["fc"]).all() and (x["fc"] <= x["p90"]).all()
+    x = x.merge(panel, on="time")
+    day = x[x["fc"] > 3]
+    assert 0.6 < day["mw"].between(day["p10"], day["p90"]).mean() < 0.95
+    night = x[x["time"].dt.tz_convert(config.MARKET_TZ).dt.hour < 4]
+    assert (night["p90"] == 0).all()
+
+
+def test_band_uses_only_known_facts_and_matches_live_subset(data):
+    fc, panel = data
+    full = pd.concat([fc, correction.correct(fc, panel, MEMBERS)], ignore_index=True)
+    d = START + timedelta(days=correction.WARMUP_DAYS + correction.REFIT_DAYS)
+    ref = correction.band(full, panel, MEMBERS, days=[d])
+    future = panel.assign(
+        mw=panel["mw"].where(backtest.market_day(panel["time"]) < d - timedelta(days=1), 9.0)
+    )
+    pd.testing.assert_frame_equal(correction.band(full, future, MEMBERS, days=[d]), ref)
+    every = correction.band(full, panel, MEMBERS)
+    pd.testing.assert_frame_equal(every[every["day"] == d].reset_index(drop=True), ref)

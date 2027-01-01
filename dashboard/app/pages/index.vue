@@ -11,6 +11,7 @@ const showOthers = ref(false)
 const UPD = 'Ансамбль · оновлення 07:00'
 const LGBM = 'Ансамбль + LightGBM'
 const UPD_LGBM = 'Оновлення 07:00 + LightGBM'
+const BAND = 'P10–P90 (LightGBM)'
 
 const labels = computed(() => Object.fromEntries((meta.value?.models ?? []).map((m) => [m.id, m.label])))
 const nwpIds = computed(() => (meta.value?.models ?? []).filter((m) => m.kind === 'nwp').map((m) => m.id))
@@ -70,6 +71,8 @@ const liveOption = computed(() => {
     }
   }
   if (L.forecasts.ensemble) series.push(line('Ансамбль', mid(L.forecasts.ensemble), t.s1, { z: 3 }))
+  const b = L.band
+  if (b?.t.length) series.push(range(BAND, b.t.map((x, i) => [x - 1_800_000, b.p10[i] ?? null, b.p90[i] ?? null]), t.s4))
   const lgbm = L.forecasts.ens_lgbm
   if (lgbm) series.push(line(LGBM, mid(lgbm), t.s4, { z: 3, lineStyle: { width: 2, color: t.s4, type: [6, 3] } }))
   // оновлення є лише з 07:00 кожної доби: між добами розриваємо лінію
@@ -98,7 +101,7 @@ const liveOption = computed(() => {
   )
   return {
     ...base(t),
-    legend: { ...base(t).legend, data: ['Факт SCADA (5 хв)', 'Ансамбль', ...(lgbm ? [dashed(LGBM)] : []), ...(upd?.t.length ? [UPD] : []), ...(updLgbm?.t.length ? [dashed(UPD_LGBM)] : []), label(focus.value)] },
+    legend: { ...base(t).legend, data: ['Факт SCADA (5 хв)', 'Ансамбль', ...(lgbm ? [dashed(LGBM)] : []), ...(b?.t.length ? [BAND] : []), ...(upd?.t.length ? [UPD] : []), ...(updLgbm?.t.length ? [dashed(UPD_LGBM)] : []), label(focus.value)] },
     tooltip: { ...base(t).tooltip, ...axisTooltip(t, (v) => `${dayLabel(Number(v))} ${hhmm(Number(v))} AEST`) },
     xAxis: timeAxis(t, { min: dayStart(L.days[0]), max: dayStart(tomorrow) + 86_400_000 }),
     yAxis: valueAxis(t, 'МВт', { min: 0, max: L.capacity_mw ? Math.ceil(L.capacity_mw + 1) : undefined }),
@@ -143,7 +146,7 @@ const rankOption = computed(() => {
     </div>
 
     <ChartCard title="Вчора, сьогодні, завтра"
-      sub="Факт — 5-хв SCADA; прогнози D-1 — середнє за годину (точка посередині години), запуск 12z UTC за D-2. Ранкове оновлення ансамблю (запуск 12z за D-1) з’являється о 07:00 AEST і йде з 07:00 до кінця доби. Пунктир — той самий прогноз зі статистичною корекцією LightGBM.">
+      sub="Факт — 5-хв SCADA; прогнози D-1 — середнє за годину (точка посередині години), запуск 12z UTC за D-2. Ранкове оновлення ансамблю (запуск 12z за D-1) з’являється о 07:00 AEST і йде з 07:00 до кінця доби. Пунктир — той самий прогноз зі статистичною корекцією LightGBM. Заливка — його смуга P10–P90: факт має потрапляти в неї приблизно у 8 світлих годинах із 10; що вона ширша, то менш надійний прогноз.">
       <template #actions>
         <label class="muted small">Модель
           <select v-model="focus">

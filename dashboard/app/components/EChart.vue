@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Тонка обгортка над echarts/core (без vue-echarts): init → setOption → resize → dispose.
 import { init, use, type EChartsType } from 'echarts/core'
-import { BarChart, HeatmapChart, LineChart, ScatterChart } from 'echarts/charts'
+import { BarChart, CustomChart, HeatmapChart, LineChart, ScatterChart } from 'echarts/charts'
 import {
   GridComponent, LegendComponent, MarkAreaComponent, MarkLineComponent,
   TooltipComponent, VisualMapComponent,
@@ -9,7 +9,7 @@ import {
 import { CanvasRenderer } from 'echarts/renderers'
 
 use([
-  LineChart, BarChart, HeatmapChart, ScatterChart, GridComponent, LegendComponent,
+  LineChart, BarChart, CustomChart, HeatmapChart, ScatterChart, GridComponent, LegendComponent,
   MarkAreaComponent, MarkLineComponent, TooltipComponent, VisualMapComponent, CanvasRenderer,
 ])
 

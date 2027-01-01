@@ -298,6 +298,51 @@ def correction_comparison(ev: pd.DataFrame, start: date, end: date) -> dict[str,
     return {"models": table, "monthly": monthly}
 
 
+def band_comparison(
+    band: pd.DataFrame,
+    ev: pd.DataFrame,
+    panel: pd.DataFrame,
+    start: date,
+    end: date,
+    day_type: pd.Series,
+) -> dict[str, pd.DataFrame]:
+    """Чи чесна смуга P10–P90: частка годин із фактом усередині (ціль 80 %) і її ширина.
+
+    `reliability` — середня |похибка| P50 у третинах годин за шириною смуги (Сонце вище 20°,
+    інакше «вузькими» були б просто світанки): добра смуга широка там, де прогноз помиляється.
+    """
+    d = ev[(ev["model"] == correction.LGBM) & ev["day"].between(start, end)]
+    d = d[d["daylight"] & d["qc_ok"]].dropna(subset=["fc", "mw", "cap"])
+    d = d.merge(band[["time", *correction.BAND]], on="time")
+    d = d.merge(panel[["time", "elev_mid"]], on="time")
+    if d.empty:
+        return {k: pd.DataFrame() for k in ("total", "monthly", "by_type", "reliability")}
+    d["inside"] = 100.0 * d["mw"].between(d["p10"], d["p90"])
+    d["below"] = 100.0 * (d["mw"] < d["p10"])
+    d["above"] = 100.0 * (d["mw"] > d["p90"])
+    d["width"] = 100 * (d["p90"] - d["p10"]) / d["cap"]
+    d["abs_err"] = 100 * (d["fc"] - d["mw"]).abs() / d["cap"]
+    d["month"] = pd.to_datetime(d["day"]).dt.strftime("%Y-%m")
+
+    d["day_type"] = d["day"].map(day_type)
+
+    def table(by) -> pd.DataFrame:
+        g = d.groupby(by)
+        t = g[["inside", "below", "above", "width"]].mean()
+        return t.assign(n_hours=g.size(), n_days=g["day"].nunique())
+
+    high = d[d["elev_mid"] > 20]
+    third = pd.qcut(high["width"].rank(method="first"), 3, labels=["narrow", "medium", "wide"])
+    rel = high.groupby(third, observed=True)[["width", "abs_err"]].mean()
+    total = table(lambda _: "all").assign(start=d["day"].min(), end=d["day"].max())
+    return {
+        "total": total,
+        "monthly": table("month"),
+        "by_type": table("day_type"),
+        "reliability": rel,
+    }
+
+
 def update_comparison(
     panel: pd.DataFrame,
     start: date,

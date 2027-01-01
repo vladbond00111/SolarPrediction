@@ -92,6 +92,29 @@ const corOption = computed(() => {
   }
 })
 
+// смуга P10–P90: чи накриває факт і чи показує надійність
+const bandQ = computed(() => metrics.value?.band ?? null)
+const WIDTHS = { narrow: 'Вузька смуга', medium: 'Середня', wide: 'Широка смуга' }
+function bandBars(names: string[], values: number[], digits: number, target?: number) {
+  const t = tokens.value
+  return {
+    ...base(t), ...single(t),
+    tooltip: { ...base(t).tooltip, trigger: 'item', formatter: (p: any) => `<b>${fmt(p.value, 1)} %</b> <span style="color:${t.text2}">${esc(p.name)}</span>` },
+    xAxis: categoryAxis(t, names),
+    yAxis: valueAxis(t, '%', { min: 0, max: target ? 100 : undefined }),
+    series: [{
+      type: 'bar', data: values, barMaxWidth: 28, itemStyle: { color: t.s4, borderRadius: [4, 4, 0, 0] },
+      label: { show: true, position: target ? 'insideBottom' : 'top', color: target ? '#fff' : t.text, formatter: (p: any) => fmt(p.value, digits) },
+      markLine: target ? {
+        silent: true, symbol: 'none', lineStyle: { color: t.text, width: 1, type: 'dashed' },
+        label: { show: false }, data: [{ yAxis: target }],
+      } : undefined,
+    }],
+  }
+}
+const coverOption = computed(() => bandQ.value && bandBars(bandQ.value.monthly.map((r) => monthLabel(r.month)), bandQ.value.monthly.map((r) => r.inside), 0, bandQ.value.target))
+const reliabilityOption = computed(() => bandQ.value && bandBars(bandQ.value.reliability.map((r) => WIDTHS[r.key]), bandQ.value.reliability.map((r) => r.abs_err), 1))
+
 // D-1 проти ранкового оновлення: ті самі години після 07:00 AEST
 const upd = computed(() => metrics.value?.update ?? null)
 const D1_NAME = 'D-1 · видача 11:00 напередодні'
@@ -400,6 +423,32 @@ const outageStats = computed(() => {
         </table>
       </div>
     </section>
+
+    <div v-if="bandQ" class="grid two">
+      <ChartCard title="Смуга P10–P90: чи накриває вона факт"
+        :sub="`Частка світлих годин без аварій, де факт у межах смуги; ${bandQ.n_hours} годин, ${bandQ.period.start} — ${bandQ.period.end}. Загалом ${fmt(bandQ.inside, 1)} % за цілі ${bandQ.target} % (пунктир); нижче смуги ${fmt(bandQ.below, 1)} %, вище ${fmt(bandQ.above, 1)} %. За типом дня: ${bandQ.by_type.map((r) => `${r.label.toLowerCase()} — ${fmt(r.inside, 0)} %`).join(', ')}.`">
+        <EChart v-if="coverOption" :option="coverOption" :height="280" label="Покриття смуги P10–P90 по місяцях" />
+        <template #table>
+          <table>
+            <thead><tr><th>Місяць або тип дня</th><th class="num">Факт у смузі, %</th><th class="num">Ширина, %</th><th class="num">Діб</th></tr></thead>
+            <tbody>
+              <tr v-for="r in bandQ.monthly" :key="r.month"><td>{{ monthLabel(r.month) }}</td><td class="num">{{ fmt(r.inside, 1) }}</td><td class="num">{{ fmt(r.width, 1) }}</td><td class="num">{{ r.n_days }}</td></tr>
+              <tr v-for="r in bandQ.by_type" :key="r.key"><td>{{ r.label }}</td><td class="num">{{ fmt(r.inside, 1) }}</td><td class="num">{{ fmt(r.width, 1) }}</td><td class="num">{{ r.n_days }}</td></tr>
+            </tbody>
+          </table>
+        </template>
+      </ChartCard>
+      <ChartCard title="Що ширша смуга, то більша похибка"
+        sub="Середній модуль похибки прогнозу LightGBM, % доступної потужності, у трьох рівних групах годин за шириною смуги. Лише години, коли Сонце вище 20°. Ширину відомо ще напередодні, тож вона попереджає про ненадійний прогноз.">
+        <EChart v-if="reliabilityOption" :option="reliabilityOption" :height="280" label="Похибка прогнозу залежно від ширини смуги" />
+        <template #table>
+          <table>
+            <thead><tr><th>Група годин</th><th class="num">Ширина, %</th><th class="num">Похибка, %</th></tr></thead>
+            <tbody><tr v-for="r in bandQ.reliability" :key="r.key"><td>{{ WIDTHS[r.key] }}</td><td class="num">{{ fmt(r.width, 1) }}</td><td class="num">{{ fmt(r.abs_err, 1) }}</td></tr></tbody>
+          </table>
+        </template>
+      </ChartCard>
+    </div>
 
     <div v-if="upd" class="grid two">
       <ChartCard title="D-1 проти ранкового оновлення"

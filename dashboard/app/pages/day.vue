@@ -15,6 +15,7 @@ const showUpdate = ref(true)
 const UPD = 'Ансамбль · оновлення 07:00'
 const LGBM = 'Ансамбль + LightGBM'
 const UPD_LGBM = 'Оновлення 07:00 + LightGBM'
+const BAND = 'P10–P90 (LightGBM)'
 const data = shallowRef<DayData | null>(null)
 const loading = ref(false)
 const missing = ref(false)
@@ -81,6 +82,8 @@ const option = computed(() => {
   // модель на супутнику — орієнтир, а не прогноз: сірий пунктир
   if (f.satellite) series.push(line(label('satellite'), f.satellite, t.muted, { z: 2, lineStyle: { width: 1.5, color: t.muted, type: [4, 3] } }))
   if (f.ensemble) series.push(line('Ансамбль', f.ensemble, t.s1, { z: 3 }))
+  const b = D.band
+  if (b) series.push(range(BAND, b.p10.map((lo, i) => [i, lo, b.p90[i] ?? null]), t.s4))
   if (f.ens_lgbm) series.push(line(LGBM, f.ens_lgbm, t.s4, { z: 3, lineStyle: { width: 2, color: t.s4, type: [6, 3] } }))
   const upd = D.forecasts_update?.ensemble
   const hasUpd = showUpdate.value && !!upd && upd.some((x) => x !== null)
@@ -113,6 +116,7 @@ const option = computed(() => {
   const legend: (string | { name: string; icon: string })[] = ['Факт SCADA']
   if (f.ensemble) legend.push('Ансамбль')
   if (f.ens_lgbm) legend.push(dashed(LGBM))
+  if (b) legend.push(BAND)
   if (hasUpd) legend.push(UPD)
   if (hasUpdLgbm) legend.push(dashed(UPD_LGBM))
   if (f[focus.value]) legend.push(label(focus.value))
@@ -173,7 +177,7 @@ const energy = computed(() => {
     </div>
 
     <ChartCard :title="`Прогноз D-1 і факт · ${day}`"
-      sub="Година з міткою кінця (01:00 = 00:00–01:00 AEST). Прогноз D-1 — запуск 12z UTC за D-2; ранкове оновлення — запуск 12z UTC за D-1, видане о 07:00 AEST, тож починається з години 07:00–08:00. Кольоровий пунктир — прогноз із корекцією LightGBM; сірий — модель станції на фактичному супутниковому опроміненні (межа якості моделі, не прогноз).">
+      sub="Година з міткою кінця (01:00 = 00:00–01:00 AEST). Прогноз D-1 — запуск 12z UTC за D-2; ранкове оновлення — запуск 12z UTC за D-1, видане о 07:00 AEST, тож починається з години 07:00–08:00. Кольоровий пунктир — прогноз із корекцією LightGBM, заливка — його смуга P10–P90 для D-1; сірий — модель станції на фактичному супутниковому опроміненні (межа якості моделі, не прогноз).">
       <p v-if="missing && !loading" class="muted">Для цієї доби немає даних.</p>
       <EChart v-if="option" :option="option" :height="410" :label="`Прогнози і факт за ${day}`" :style="{ opacity: loading ? 0.5 : 1 }" />
       <p v-if="data?.stops?.length" class="small muted">
@@ -184,6 +188,7 @@ const energy = computed(() => {
         <table v-if="data">
           <thead><tr><th>Година</th><th class="num">Факт</th><th class="num">QC</th>
             <th v-for="(v, id) in data.forecasts" :key="id" class="num">{{ label(String(id)) }}</th>
+            <template v-if="data.band"><th class="num">P10 (LightGBM)</th><th class="num">P90 (LightGBM)</th></template>
             <th v-if="data.forecasts_update?.ensemble" class="num">{{ UPD }}</th>
             <th v-if="data.forecasts_update?.ens_lgbm" class="num">{{ UPD_LGBM }}</th></tr></thead>
           <tbody>
@@ -191,6 +196,7 @@ const energy = computed(() => {
               <td>{{ h }}</td><td class="num">{{ fmt(data.actual[i], 2) }}</td>
               <td class="num">{{ data.outage[i] ? 'аварія' : data.qc_ok[i] ? '✓' : '—' }}</td>
               <td v-for="(v, id) in data.forecasts" :key="id" class="num">{{ fmt(v[i], 2) }}</td>
+              <template v-if="data.band"><td class="num">{{ fmt(data.band.p10[i], 2) }}</td><td class="num">{{ fmt(data.band.p90[i], 2) }}</td></template>
               <td v-if="data.forecasts_update?.ensemble" class="num">{{ fmt(data.forecasts_update.ensemble[i], 2) }}</td>
               <td v-if="data.forecasts_update?.ens_lgbm" class="num">{{ fmt(data.forecasts_update.ens_lgbm[i], 2) }}</td>
             </tr>

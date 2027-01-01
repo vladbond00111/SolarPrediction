@@ -207,6 +207,7 @@ def live(
     fc: pd.DataFrame,
     upd: pd.DataFrame | None = None,
     now: datetime | None = None,
+    band: pd.DataFrame | None = None,
 ) -> dict:
     """Остання SCADA (5 хв) + прогнози на вчора/сьогодні/завтра (година, кінець інтервалу).
 
@@ -228,6 +229,11 @@ def live(
         u = upd[upd["day"].isin(days[:2]) & backtest.after_update_issue(upd)]
         issued = u["day"].map({d: pd.Timestamp(config.update_issue_utc(d)) for d in days[:2]})
         updates = _series(u[issued.astype(u["time"].dtype) <= pd.Timestamp(now)])
+
+    band_series = None
+    if band is not None and not band.empty:
+        b = band[band["day"].isin(days)].sort_values("time")
+        band_series = {"t": _ms(b["time"]), "p10": _nums(b["p10"]), "p90": _nums(b["p90"])}
 
     # енергія: сьогодні до останньої повної години та завтра цілком (МВт·год)
     last_full = hourly.loc[hourly["n"] >= 11, "time"].max() if not hourly.empty else None
@@ -273,6 +279,7 @@ def live(
         },
         "forecasts": forecasts,
         "forecasts_update": updates,
+        "band": band_series,
         "energy": energy,
         "weather": weather,
     }
@@ -343,6 +350,48 @@ def correction_json(ev: pd.DataFrame, end: date) -> dict | None:
                 {"model": k, "label": _label(k), "nmae": _nums(mon.loc[k], 2)} for k in mon.index
             ],
         },
+    }
+
+
+def band_json(band: pd.DataFrame, ev: pd.DataFrame, h: pd.DataFrame, end: date) -> dict | None:
+    """Етап 7.10: покриття смуги P10–P90 і зв'язок її ширини з похибкою."""
+    types = decompose.day_types(h)["day_type"]
+    cmp = backtest.band_comparison(band, ev, h, TEST_START, end, types)
+    if cmp["total"].empty:
+        return None
+    t = cmp["total"].iloc[0]
+    return {
+        "period": {"start": t["start"].isoformat(), "end": t["end"].isoformat()},
+        "n_hours": int(t["n_hours"]),
+        "target": 80,
+        "inside": _num(t["inside"], 1),
+        "below": _num(t["below"], 1),
+        "above": _num(t["above"], 1),
+        "width": _num(t["width"], 1),
+        "monthly": [
+            {
+                "month": k,
+                "inside": _num(r.inside, 1),
+                "width": _num(r.width, 1),
+                "n_days": int(r.n_days),
+            }
+            for k, r in cmp["monthly"].iterrows()
+        ],
+        "by_type": [
+            {
+                "key": key,
+                "label": label,
+                "inside": _num(cmp["by_type"].loc[key, "inside"], 1),
+                "width": _num(cmp["by_type"].loc[key, "width"], 1),
+                "n_days": int(cmp["by_type"].loc[key, "n_days"]),
+            }
+            for key, label, _ in decompose.DAY_TYPES
+            if key in cmp["by_type"].index
+        ],
+        "reliability": [
+            {"key": k, "width": _num(r.width, 1), "abs_err": _num(r.abs_err, 1)}
+            for k, r in cmp["reliability"].iterrows()
+        ],
     }
 
 
@@ -433,6 +482,7 @@ def metrics(
     end: date,
     cmp: dict[str, pd.DataFrame] | None = None,
     h: pd.DataFrame | None = None,
+    band: pd.DataFrame | None = None,
 ) -> dict:
     d = ev[(ev["day"] >= TEST_START) & (ev["day"] <= end) & ev["daylight"]]
     models = [*backtest.MAIN_MODELS, "ensemble", "persistence", "climatology"]
@@ -516,6 +566,7 @@ def metrics(
         },
         "update": update_json(cmp) if cmp is not None else None,
         "correction": correction_json(ev, end),
+        "band": band_json(band, ev, h, end) if band is not None and h is not None else None,
         "decomposition": decomposition_json(ev, h, end) if h is not None else None,
         "stops": stops_json(ev, h, end) if h is not None else None,
     }
@@ -623,6 +674,7 @@ def day_files(
     h: pd.DataFrame,
     upd: pd.DataFrame | None = None,
     stops: pd.DataFrame | None = None,
+    band: pd.DataFrame | None = None,
 ) -> dict[str, dict]:
     """days/YYYY-MM.json: по добі — 24 значення на години 01…24 (кінець години, AEST).
 
@@ -636,6 +688,9 @@ def day_files(
     if upd is not None and not upd.empty:
         u = _by_hour(upd[backtest.after_update_issue(upd)])
         upd_by_day = dict(tuple(u.groupby("day")))
+    band_by_day = {}
+    if band is not None and not band.empty:
+        band_by_day = dict(tuple(_by_hour(band).groupby("day")))
     first_upd_hour = config.UPDATE_ISSUE_LOCAL.hour + 1  # перша година, що починається о 07:00
     stops_by_day: dict = {}
     if stops is not None and not stops.empty:
@@ -698,6 +753,12 @@ def day_files(
             "capacity_mw": _num(cap, 2),
             "forecasts": series,
             "forecasts_update": updates,
+            "band": {
+                q: _nums(band_by_day[d].set_index("hour")[q].reindex(range(1, 25)), 3)
+                for q in correction.BAND
+            }
+            if d in band_by_day
+            else None,
             "nmae": scores,
             "nmbe": bias,
             "nmae_after_update": after,
@@ -717,9 +778,10 @@ def export_live(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
     days = [today + timedelta(days=k) for k in (-1, 0, 1)]
     h = panel.build(station_id, p)
     fc = backtest.with_correction(backtest.nwp_forecasts(station_id, "d1"), h, station_id, days)
+    band = correction.band(fc, h, backtest.MAIN_MODELS, station_id, days)
     upd = backtest.nwp_forecasts(station_id, "update")
     upd = backtest.with_correction(upd, h, station_id, days)
-    _write("live.json", live(st, fc, upd), out_dir)
+    _write("live.json", live(st, fc, upd, band=band), out_dir)
     _write("meta.json", meta(st, p), out_dir)
     log.info("export live → %s", out_dir)
 
@@ -731,17 +793,18 @@ def export_all(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
     flagged = qc.flag_5min(storage.read(aemo.SOURCE, st.id), p, storage.read(meter.SOURCE, st.id))
     stops = outages.events(flagged, h, st)
     fc = backtest.with_correction(backtest.nwp_forecasts(station_id, "d1"), h, station_id)
+    band = correction.band(fc, h, backtest.MAIN_MODELS, station_id)
     upd = backtest.with_correction(backtest.nwp_forecasts(station_id, "update"), h, station_id)
     ev = backtest.evaluation_frame(h, station_id, fc)
     end = datetime.now(config.MARKET_TZ).date() - timedelta(days=1)
     cmp = backtest.update_comparison(h, TEST_START, end, station_id, fc, upd)
 
     _write("meta.json", meta(st, p), out_dir)
-    _write("live.json", live(st, fc, upd), out_dir)
-    _write("metrics.json", metrics(ev, end, cmp, h), out_dir)
+    _write("live.json", live(st, fc, upd, band=band), out_dir)
+    _write("metrics.json", metrics(ev, end, cmp, h, band), out_dir)
     _write("regimes.json", regimes_json(h, st, p), out_dir)
     _write("outages.json", outages_json(stops, h, flagged), out_dir)
-    months = day_files(ev, h, upd, stops)
+    months = day_files(ev, h, upd, stops, band)
     for month, obj in months.items():
         _write(f"days/{month}.json", obj, out_dir)
     _write("days/index.json", {"months": sorted(months)}, out_dir)

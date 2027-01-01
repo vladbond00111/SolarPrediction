@@ -21,6 +21,8 @@ export interface Live {
   forecasts: Record<string, Series>
   /** ранкові оновлення (лише години після видачі о 07:00 AEST) на вчора й сьогодні */
   forecasts_update: Record<string, Series>
+  /** смуга P10–P90 навколо ens_lgbm; немає у файлах, створених до її появи */
+  band?: { t: number[]; p10: (number | null)[]; p90: (number | null)[] } | null
   /** null — прогнозу ще немає (не надійшов запуск NWP) */
   energy: {
     today_actual: number | null
@@ -50,6 +52,7 @@ export interface Metrics {
   update: UpdateCmp | null
   /** немає у файлах, створених до появи корекції */
   correction?: Correction | null
+  band?: BandQuality | null
   decomposition: Decomposition | null
   stops: StopsAdj | null
 }
@@ -58,6 +61,13 @@ export interface CorrectionRow {
   wape?: number
   nmae: number; nrmse: number; nmbe: number; daily_nmae: number | null
   gain: number; gain_ci: [number | null, number | null]
+}
+export interface BandQuality {
+  period: { start: string; end: string }
+  n_hours: number; target: number; inside: number; below: number; above: number; width: number
+  monthly: { month: string; inside: number; width: number; n_days: number }[]
+  by_type: { key: string; label: string; inside: number; width: number; n_days: number }[]
+  reliability: { key: 'narrow' | 'medium' | 'wide'; width: number; abs_err: number }[]
 }
 export interface Correction {
   period: { start: string; end: string }
@@ -106,6 +116,7 @@ export interface DayData {
   capacity_mw: number | null
   forecasts: Record<string, (number | null)[]>
   forecasts_update?: Record<string, (number | null)[]>
+  band?: { p10: (number | null)[]; p90: (number | null)[] } | null
   nmae: Record<string, number | null>
   /** bias: середнє (прогноз − факт) на тих самих годинах, що й nmae */
   nmbe?: Record<string, number | null>
