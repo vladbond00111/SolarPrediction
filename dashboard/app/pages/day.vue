@@ -14,6 +14,7 @@ const showBaselines = ref(false)
 const showUpdate = ref(true)
 const UPD = 'Ансамбль · оновлення 07:00'
 const LGBM = 'Ансамбль + LightGBM'
+const UPD_LGBM = 'Оновлення 07:00 + LightGBM'
 const data = shallowRef<DayData | null>(null)
 const loading = ref(false)
 const missing = ref(false)
@@ -84,6 +85,9 @@ const option = computed(() => {
   const upd = D.forecasts_update?.ensemble
   const hasUpd = showUpdate.value && !!upd && upd.some((x) => x !== null)
   if (hasUpd) series.push(line(UPD, upd, t.s3, { z: 3 }))
+  const updLgbm = D.forecasts_update?.ens_lgbm
+  const hasUpdLgbm = showUpdate.value && !!updLgbm && updLgbm.some((x) => x !== null)
+  if (hasUpdLgbm) series.push(line(UPD_LGBM, updLgbm, t.s3, { z: 3, lineStyle: { width: 2, color: t.s3, type: [6, 3] } }))
   if (f[focus.value]) series.push(line(label(focus.value), f[focus.value], t.s2, { z: 3 }))
 
   // аварійні години — смуги статусного кольору (з підписом, не лише кольором)
@@ -106,15 +110,17 @@ const option = computed(() => {
       label: { color: t.text2, position: 'insideTop', fontSize: 11 }, data: bands,
     } : undefined,
   }))
-  const legend = ['Факт SCADA']
+  const legend: (string | { name: string; icon: string })[] = ['Факт SCADA']
   if (f.ensemble) legend.push('Ансамбль')
-  if (f.ens_lgbm) legend.push(LGBM)
+  if (f.ens_lgbm) legend.push(dashed(LGBM))
   if (hasUpd) legend.push(UPD)
+  if (hasUpdLgbm) legend.push(dashed(UPD_LGBM))
   if (f[focus.value]) legend.push(label(focus.value))
-  if (f.satellite) legend.push(label('satellite'))
+  if (f.satellite) legend.push(dashed(label('satellite')))
   return {
     ...base(t),
     legend: { ...base(t).legend, data: legend },
+    grid: { ...base(t).grid, top: 88 }, // легенда буває у два рядки
     tooltip: { ...base(t).tooltip, ...axisTooltip(t, (v) => `${day.value}, година до ${v} AEST`) },
     xAxis: categoryAxis(t, hours, { boundaryGap: false }),
     yAxis: valueAxis(t, 'МВт', { min: 0 }),
@@ -167,9 +173,9 @@ const energy = computed(() => {
     </div>
 
     <ChartCard :title="`Прогноз D-1 і факт · ${day}`"
-      sub="Година з міткою кінця (01:00 = 00:00–01:00 AEST). Прогноз D-1 — запуск 12z UTC за D-2; ранкове оновлення — запуск 12z UTC за D-1, видане о 07:00 AEST, тож починається з години 07:00–08:00. Сірий пунктир — модель станції на фактичному супутниковому опроміненні (межа якості моделі, не прогноз).">
+      sub="Година з міткою кінця (01:00 = 00:00–01:00 AEST). Прогноз D-1 — запуск 12z UTC за D-2; ранкове оновлення — запуск 12z UTC за D-1, видане о 07:00 AEST, тож починається з години 07:00–08:00. Кольоровий пунктир — прогноз із корекцією LightGBM; сірий — модель станції на фактичному супутниковому опроміненні (межа якості моделі, не прогноз).">
       <p v-if="missing && !loading" class="muted">Для цієї доби немає даних.</p>
-      <EChart v-if="option" :option="option" :height="380" :label="`Прогнози і факт за ${day}`" :style="{ opacity: loading ? 0.5 : 1 }" />
+      <EChart v-if="option" :option="option" :height="410" :label="`Прогнози і факт за ${day}`" :style="{ opacity: loading ? 0.5 : 1 }" />
       <p v-if="data?.stops?.length" class="small muted">
         Зупинки станції (5-хв SCADA):
         <span v-for="(s, i) in data.stops" :key="s.start">{{ i ? '; ' : '' }}<b>{{ s.start }}–{{ s.end }}</b> ({{ s.minutes }} хв, облік AEMO: {{ s.metered === 'zero' ? 'теж нуль' : 'ще не опубліковано' }})</span>.
@@ -178,13 +184,15 @@ const energy = computed(() => {
         <table v-if="data">
           <thead><tr><th>Година</th><th class="num">Факт</th><th class="num">QC</th>
             <th v-for="(v, id) in data.forecasts" :key="id" class="num">{{ label(String(id)) }}</th>
-            <th v-if="data.forecasts_update?.ensemble" class="num">{{ UPD }}</th></tr></thead>
+            <th v-if="data.forecasts_update?.ensemble" class="num">{{ UPD }}</th>
+            <th v-if="data.forecasts_update?.ens_lgbm" class="num">{{ UPD_LGBM }}</th></tr></thead>
           <tbody>
             <tr v-for="(h, i) in hours" :key="h">
               <td>{{ h }}</td><td class="num">{{ fmt(data.actual[i], 2) }}</td>
               <td class="num">{{ data.outage[i] ? 'аварія' : data.qc_ok[i] ? '✓' : '—' }}</td>
               <td v-for="(v, id) in data.forecasts" :key="id" class="num">{{ fmt(v[i], 2) }}</td>
               <td v-if="data.forecasts_update?.ensemble" class="num">{{ fmt(data.forecasts_update.ensemble[i], 2) }}</td>
+              <td v-if="data.forecasts_update?.ens_lgbm" class="num">{{ fmt(data.forecasts_update.ens_lgbm[i], 2) }}</td>
             </tr>
           </tbody>
         </table>

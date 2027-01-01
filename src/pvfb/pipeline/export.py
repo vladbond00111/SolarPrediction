@@ -283,6 +283,9 @@ def update_json(cmp: dict[str, pd.DataFrame]) -> dict:
     return {
         "issue_local": config.UPDATE_ISSUE_LOCAL.strftime("%H:%M"),
         "common_hours": int(m["n_hours"].iloc[0]) if len(m) else 0,
+        "period": {"start": m["start"].iloc[0].isoformat(), "end": m["end"].iloc[0].isoformat()}
+        if len(m)
+        else None,
         "rows": [
             {
                 "model": k,
@@ -621,7 +624,7 @@ def day_files(
 ) -> dict[str, dict]:
     """days/YYYY-MM.json: по добі — 24 значення на години 01…24 (кінець години, AEST).
 
-    `upd` — ранкові оновлення (NWP + ансамбль); години до видачі (≤ 07:00) — null.
+    `upd` — ранкові оновлення (NWP, ансамбль і його корекція); години до видачі (≤ 07:00) — null.
     `nmae_after_update` — nMAE D-1 і оновлення на тих самих годинах після 07:00.
     """
     hrs = h[["time", "market_day", "mw", "qc_ok", "outage", "daylight"]].copy()
@@ -713,6 +716,7 @@ def export_live(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
     h = panel.build(station_id, p)
     fc = backtest.with_correction(backtest.nwp_forecasts(station_id, "d1"), h, station_id, days)
     upd = backtest.nwp_forecasts(station_id, "update")
+    upd = backtest.with_correction(upd, h, station_id, days)
     _write("live.json", live(st, fc, upd), out_dir)
     _write("meta.json", meta(st, p), out_dir)
     log.info("export live → %s", out_dir)
@@ -725,7 +729,7 @@ def export_all(station_id: str = "royalla", out_dir: Path = OUT_DIR) -> None:
     flagged = qc.flag_5min(storage.read(aemo.SOURCE, st.id), p, storage.read(meter.SOURCE, st.id))
     stops = outages.events(flagged, h, st)
     fc = backtest.with_correction(backtest.nwp_forecasts(station_id, "d1"), h, station_id)
-    upd = backtest.nwp_forecasts(station_id, "update")
+    upd = backtest.with_correction(backtest.nwp_forecasts(station_id, "update"), h, station_id)
     ev = backtest.evaluation_frame(h, station_id, fc)
     end = datetime.now(config.MARKET_TZ).date() - timedelta(days=1)
     cmp = backtest.update_comparison(h, TEST_START, end, station_id, fc, upd)

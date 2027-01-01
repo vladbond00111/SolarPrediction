@@ -160,7 +160,10 @@ def nwp_forecasts(station_id: str = "royalla", horizon: str = "d1") -> pd.DataFr
 def with_correction(
     fc: pd.DataFrame, panel: pd.DataFrame, station_id: str = "royalla", days=None
 ) -> pd.DataFrame:
-    """Прогнози D-1 + скоригований ансамбль (`days` — рахувати корекцію лише для цих діб)."""
+    """Прогнози одного горизонту + скоригований ансамбль (`days` — корекція лише для цих діб).
+
+    D-1 і ранкове оновлення коригуємо окремо: кожне вчиться на власних минулих похибках.
+    """
     cor = correction.correct(fc, panel, MAIN_MODELS, station_id, days)
     return pd.concat([fc, cor], ignore_index=True) if len(cor) else fc
 
@@ -307,11 +310,17 @@ def update_comparison(
     Години: починаються не раніше видачі оновлення (07:00 AEST), світлі, без аварій, і для
     кожної є обидва прогнози всіх основних моделей та ансамблю. Повертає таблицю по моделях
     (nMAE/nRMSE/nMBE обох горизонтів і виграш оновлення, %) та nMAE ансамблю по місяцях.
+    Якщо є корекція, таблиця моделей — на спільних годинах після її розгону (`start`/`end`),
+    а місяці — на всьому періоді.
     """
     st = config.get_station(station_id)
-    d1 = nwp_forecasts(station_id, "d1") if d1 is None else d1
-    update = nwp_forecasts(station_id, "update") if update is None else update
-    models = [*MAIN_MODELS, "ensemble"]
+    if d1 is None:
+        d1 = with_correction(nwp_forecasts(station_id, "d1"), panel, station_id)
+    if update is None:
+        update = with_correction(nwp_forecasts(station_id, "update"), panel, station_id)
+    base = [*MAIN_MODELS, "ensemble"]
+    both = set(d1["model"]) & set(update["model"])
+    models = [*base, *(m for m in correction.MODELS if m in both)]
     fc = pd.concat([d1.assign(horizon="d1"), update.assign(horizon="update")], ignore_index=True)
     fc = fc[fc["model"].isin(models) & (fc["day"] >= start) & (fc["day"] <= end)]
     fc = fc[after_update_issue(fc)]
@@ -319,16 +328,21 @@ def update_comparison(
     df = fc.merge(panel[["time", "mw", "qc_ok", "daylight"]], on="time", how="inner")
     df = df[df["qc_ok"] & df["daylight"]].dropna(subset=["fc", "mw"])
     df["cap"] = st.ac_capacity_mw * _availability(st, df["day"])
-    key = df["model"] + "|" + df["horizon"]
-    have = key.groupby(df["time"]).nunique()
-    df = df[df["time"].isin(have[have == 2 * len(models)].index)]
 
-    s = score(df, by=["model", "horizon"])
+    def common(ids: list[str]) -> pd.DataFrame:
+        x = df[df["model"].isin(ids)]
+        have = (x["model"] + "|" + x["horizon"]).groupby(x["time"]).nunique()
+        return x[x["time"].isin(have[have == 2 * len(ids)].index)]
+
+    table = common(models)
+    s = score(table, by=["model", "horizon"])
     wide = s[["nmae_pct", "nrmse_pct", "nmbe_pct"]].unstack("horizon")
     wide.columns = [f"{m}_{h}" for m, h in wide.columns]
     wide["n_hours"] = s["n_hours"].groupby("model").first()
     wide["gain_pct"] = 100 * (1 - wide["nmae_pct_update"] / wide["nmae_pct_d1"])
-    ens = df[df["model"] == "ensemble"]
+    wide["start"], wide["end"] = table["day"].min(), table["day"].max()
+    ens = common(base)
+    ens = ens[ens["model"] == "ensemble"]
     ens = ens.assign(month=pd.to_datetime(ens["day"]).dt.strftime("%Y-%m"))
     monthly = score(ens, by=["horizon", "month"])["nmae_pct"].unstack("month")
     return {"models": wide.sort_values("nmae_pct_update"), "ensemble_monthly": monthly}

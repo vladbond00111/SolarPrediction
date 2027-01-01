@@ -86,6 +86,7 @@ export interface UpdateRow {
 export interface UpdateCmp {
   issue_local: string
   common_hours: number
+  period?: { start: string; end: string } | null
   rows: UpdateRow[]
   monthly: { months: string[]; d1: (number | null)[]; update: (number | null)[] }
 }

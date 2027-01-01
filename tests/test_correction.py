@@ -98,3 +98,21 @@ def test_comparison_uses_common_hours(data):
     assert r["n_hours"].nunique() == 1
     assert r.loc["ensemble", "gain_pct"] == 0
     assert (r.loc[list(correction.MODELS), "gain_lo"] > 0).all()
+
+
+def test_update_comparison_adds_corrected_rows(data):
+    """Таблиця — на спільних годинах після розгону корекції, місяці — на всьому періоді."""
+    fc, panel = data
+    ens = fc[fc["model"] == "ensemble"]
+    d1 = pd.concat([ens.assign(model=m) for m in [*backtest.MAIN_MODELS, "ensemble"]])
+    upd = d1.assign(fc=d1["fc"] + 0.5 * (d1["fc"] > 0))  # оновлення вдвічі точніше
+    panel = panel.assign(daylight=True)
+    end = START + timedelta(days=N_DAYS)
+    d1, upd = (backtest.with_correction(x, panel) for x in (d1, upd))
+    r = backtest.update_comparison(panel, START, end, d1=d1, update=upd)
+    m = r["models"]
+    assert set(correction.MODELS) <= set(m.index) and m["n_hours"].nunique() == 1
+    assert m["start"].iloc[0] == START + timedelta(days=correction.WARMUP_DAYS)
+    assert m.loc["ensemble", "gain_pct"] == pytest.approx(50, abs=1)
+    assert m.loc[correction.LGBM, "nmae_pct_update"] < m.loc["ensemble", "nmae_pct_update"]
+    assert r["ensemble_monthly"].columns[0] == "2026-04"

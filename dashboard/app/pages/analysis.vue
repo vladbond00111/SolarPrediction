@@ -141,6 +141,7 @@ const updMonthlyOption = computed(() => {
     series: pairSeries(t, M.d1, M.update, false),
   }
 })
+const lgbmGain = computed(() => upd.value?.rows.find((r) => r.model === 'ens_lgbm') ?? null)
 const ensGain = computed(() => upd.value?.rows.find((r) => r.model === 'ensemble') ?? null)
 
 // 7.1–7.2: погода проти моделі станції, тип дня
@@ -402,8 +403,8 @@ const outageStats = computed(() => {
 
     <div v-if="upd" class="grid two">
       <ChartCard title="D-1 проти ранкового оновлення"
-        :sub="`nMAE на однакових годинах після ${upd.issue_local} AEST (${upd.common_hours} світлих годин без аварій). Оновлення — запуск 12z UTC за D-1 замість D-2. Ансамбль: ${fmt(ensGain?.nmae_d1, 2)} → ${fmt(ensGain?.nmae_update, 2)} % (похибка ${signed(-(ensGain?.gain ?? 0), 1)} %).`">
-        <EChart v-if="updModelsOption" :option="updModelsOption" :height="400" label="nMAE прогнозу D-1 і ранкового оновлення за моделями" />
+        :sub="`nMAE на однакових годинах після ${upd.issue_local} AEST (${upd.common_hours} світлих годин без аварій${upd.period ? `, ${upd.period.start} — ${upd.period.end}` : ''}). Оновлення — запуск 12z UTC за D-1 замість D-2. Ансамбль: ${fmt(ensGain?.nmae_d1, 2)} → ${fmt(ensGain?.nmae_update, 2)} % (похибка ${signed(-(ensGain?.gain ?? 0), 1)} %).${lgbmGain ? ` З LightGBM: ${fmt(lgbmGain.nmae_d1, 2)} → ${fmt(lgbmGain.nmae_update, 2)} %.` : ''}`">
+        <EChart v-if="updModelsOption" :option="updModelsOption" :height="480" label="nMAE прогнозу D-1 і ранкового оновлення за моделями" />
         <template #table>
           <table>
             <thead><tr><th>Прогноз</th><th class="num">nMAE D-1, %</th><th class="num">nMAE оновл., %</th><th class="num">Зміна похибки, %</th>
@@ -420,7 +421,7 @@ const outageStats = computed(() => {
       </ChartCard>
       <ChartCard title="Ансамбль: D-1 і оновлення по місяцях"
         sub="nMAE ансамблю на тих самих годинах після 07:00 AEST. Грудень неповний.">
-        <EChart v-if="updMonthlyOption" :option="updMonthlyOption" :height="400" label="nMAE ансамблю D-1 і ранкового оновлення по місяцях" />
+        <EChart v-if="updMonthlyOption" :option="updMonthlyOption" :height="480" label="nMAE ансамблю D-1 і ранкового оновлення по місяцях" />
         <template #table>
           <table>
             <thead><tr><th>Місяць</th><th class="num">D-1, %</th><th class="num">Оновлення, %</th></tr></thead>

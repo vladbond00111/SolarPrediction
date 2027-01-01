@@ -89,6 +89,9 @@ export function line(name: string, data: unknown[], color: string, extra: object
   }
 }
 
+/** Ключ легенди для пунктирної лінії: два штрихи, щоб не плутати із суцільною того ж кольору. */
+export const dashed = (name: string) => ({ name, icon: 'path://M0,0h6v3h-6z M8,0h6v3h-6z' })
+
 /** Підказка на всю вертикаль: значення спереду (жирне), назва — другорядна, ключ — штрих. */
 export function axisTooltip(t: Tokens, header: (axisValue: number | string) => string, unit = 'МВт', digits = 2) {
   return {
